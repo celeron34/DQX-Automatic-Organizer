@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dqx-automatic-organizer"
+version = "1.2.0"
+requires-python = ">=3.11"
+dependencies = ["py-cord>=2.6,<3", "selenium>=4.26,<5"]
+
+[project.scripts]
+dqx-party-bot = "party_bot.main:main"
+dqx-role-bot = "role_bot.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

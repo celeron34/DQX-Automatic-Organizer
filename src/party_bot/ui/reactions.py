@@ -1,0 +1,85 @@
+"""Route Discord reactions to their owning event, never a global party list."""
+from datetime import timedelta
+from party_bot.parties.models import LightParty
+from party_bot.services.defense_schedule import now_jst
+from party_bot.support_utils import recruitMessageReplace
+from .views import DummyApproveView
+
+
+def search_party(message, parties):
+    target_id = getattr(message, 'id', None)
+    if target_id is None:
+        return None
+    for party in parties or []:
+        if not isinstance(party, LightParty):
+            continue
+        if any(getattr(item, 'id', None) == target_id for item in
+               (party.message, party.thread, party.threadControlMessage)):
+            return party
+    return None
+
+
+def find_event(guild, message):
+    for event in guild.events:
+        if event.completed:
+            continue
+        if event.recruiting_message == message:
+            return event
+        for party in event.parties or []:
+            if message in (party.message, getattr(party, 'threadControlMessage', None)):
+                return event
+    return None
+
+
+async def handle_reaction(app, reaction, user, *, remove=False):
+    if user == app.client.user or not getattr(reaction.message, 'guild', None):
+        return
+    guild = app.states.get(reaction.message.guild.id)
+    if guild is None or reaction.emoji != guild.RECRUITING_EMOJI:
+        return
+    event = find_event(guild, reaction.message)
+    if event is None or not hasattr(user, 'roles'):
+        return
+    async with event.interaction_lock:
+        if event.completed or event.failed_phase is not None:
+            return
+        if event.parties is not None:
+            if remove:
+                party = search_party(reaction.message, event.parties)
+                if party:
+                    for message, member in list(party.joins.items()):
+                        if user == member:
+                            del party.joins[message]
+                            await message.edit(content=f'{user.display_name} が参加取り下げ', view=DummyApproveView())
+                return
+            if guild.MEMBER_ROLE not in user.roles or not (set(user.roles) & guild.ROLES.keys()):
+                await reaction.message.remove_reaction(reaction.emoji, user)
+                return
+            if any(p.isMember(user) for p in event.parties if not isinstance(p, LightParty)):
+                await reaction.message.remove_reaction(reaction.emoji, user)
+                return
+            if reaction.message == event.recruiting_message:
+                if not any(p.isMember(user) for p in event.parties):
+                    await app.factories[guild.GUILD.id].auto_join(user, event)
+            else:
+                party = search_party(reaction.message, event.parties)
+                if party:
+                    await party.joinRequest(user)
+            return
+        now = now_jst()
+        if not event.starts_at - timedelta(minutes=30) <= now < event.starts_at - timedelta(minutes=10):
+            return
+        if remove:
+            if user not in event.recruiting_members:
+                return
+            event.recruiting_members.remove(user)
+        else:
+            if guild.MEMBER_ROLE not in user.roles or not (set(user.roles) & guild.ROLES.keys()):
+                await reaction.message.remove_reaction(reaction.emoji, user)
+                return
+            if user in event.recruiting_members:
+                return
+            event.recruiting_members.append(user)
+        text = event.recruitment_template
+        await reaction.message.edit(content=recruitMessageReplace(text, event.starts_at, len(event.recruiting_members)))
+        await guild.RECRUIT_LOG_CH.send(f'{event.definition.title} {user.display_name}：' + ('辞退' if remove else '参加'))

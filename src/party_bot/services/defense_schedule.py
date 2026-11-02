@@ -1,9 +1,14 @@
 from dataclasses import dataclass
-from datetime import datetime as dt, timedelta as dt_td
+from datetime import datetime as dt, timedelta as dt_td, timezone
 from pathlib import PurePosixPath
 from re import search
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
+
+
+def now_jst():
+    """Naive Japan local time, independent of the host timezone."""
+    return dt.now(timezone(dt_td(hours=9))).replace(tzinfo=None)
 
 
 @dataclass(frozen=True)
@@ -82,6 +87,7 @@ def get_force_ids(parent: Any) -> set[int]:
 def getTable(browser_path:str=None, driver_path:str=None) -> list[DefenseScheduleEntry]:
     from selenium import webdriver
 
+    scraped_at = now_jst()
     options = webdriver.ChromeOptions()
     if browser_path:
         options.binary_location = browser_path
@@ -89,28 +95,29 @@ def getTable(browser_path:str=None, driver_path:str=None) -> list[DefenseSchedul
 
     if driver_path:
         service = webdriver.ChromeService(executable_path=driver_path)
-        b = webdriver.Chrome(options, service)
+        b = webdriver.Chrome(options=options, service=service)
     else:
-        b = webdriver.Chrome(options)
+        b = webdriver.Chrome(options=options)
 
-    b.get('https://hiroba.dqx.jp/sc/tokoyami/')
+    try:
+        b.get('https://hiroba.dqx.jp/sc/tokoyami/')
 
-    force_ids = get_force_ids(b)
-    table = b.find_element('xpath', '//*[@id="raid-container"]/table/tbody')
+        force_ids = get_force_ids(b)
+        table = b.find_element('xpath', '//*[@id="raid-container"]/table/tbody')
 
-    tablePngNames = []
-    for tr in table.find_elements('tag name', 'tr')[1:]: # 先頭は日付
-        tdPngNames = []
-        for td in tr.find_elements('tag name', 'td')[1:]: # 先頭は時間列
-            file_names = get_file_names(td, './/img', 'src')
-            pngSearch = search(r'[0-9]+[.]png', file_names[0]) if file_names else None
-            tdPngNames.append(pngSearch.group(0) if pngSearch else None)
-        print(tdPngNames)
-        tablePngNames.append(tdPngNames)
+        tablePngNames = []
+        for tr in table.find_elements('tag name', 'tr')[1:]: # 先頭は日付
+            tdPngNames = []
+            for td in tr.find_elements('tag name', 'td')[1:]: # 先頭は時間列
+                file_names = get_file_names(td, './/img', 'src')
+                pngSearch = search(r'[0-9]+[.]png', file_names[0]) if file_names else None
+                tdPngNames.append(pngSearch.group(0) if pngSearch else None)
+            print(tdPngNames)
+            tablePngNames.append(tdPngNames)
+    finally:
+        b.quit()
 
-    b.quit()
-    
-    n = dt.now()
+    n = scraped_at
     now = dt(n.year, n.month, n.day, 6, 0, 0, 0)
     if n.hour < 6:
         now -= dt_td(days=1)

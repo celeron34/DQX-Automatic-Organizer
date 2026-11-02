@@ -1,7 +1,7 @@
 import random
 import unittest
 
-from formation import randomFormation, speedFormation
+from party_bot.parties.formation import randomFormation, speedFormation
 
 
 def old_speed_formation(participants, formation):

@@ -1,5 +1,6 @@
 from __future__ import annotations # 必ず先頭に
 
+from party import *
 from datetime import datetime as dt, timedelta as delta
 from typing import Any
 from discord import Guild, File, Member, Message, TextChannel, Role, Emoji, CategoryChannel, User, Thread
@@ -47,8 +48,13 @@ class PartyEvent:
         self.threadAutoArchiveDuration:int = threadAutoArchiveDuration
         self.speedParties:list[SpeedParty] = list()
         self.randomParties:list[RandomParty] = list()
+        self.roles:dict[Role,RoleInfo] = dict()
         if self.remindTime == None: self.status:int = 1
         else: self.status:int = 0
+
+    def setRoles(self, roles:dict[Role,RoleInfo]):
+        self.roles = roles
+
     async def tick(self, nowTime:dt):
         if self.status == 0: # アナウンス時間
             if self.eventTime + self.announceTime > nowTime:
@@ -169,7 +175,7 @@ class RandomParty(Party):
     async def addAllianceParty(self, party:RandomParty):
         await self._addAlliance(party)
         await party._addAlliance(self)
-        await party.message.edit(party.getPartyMessage(ROBIN_GUILD.ROLES))
+        await party.message.edit(party.getPartyMessage(self.ROLES))
 
     async def leaveAllianceParty(self):
         await self.alliance._removeAlliance(self)
@@ -188,8 +194,8 @@ class RandomParty(Party):
     async def _removeAlliance(self, party:RandomParty):
         self.alliance = None
         await self.thread.send(f'@here\n## パーティ:{party.number} の同盟を解除')
-        await self.allianceCheck(ROBIN_GUILD.parties)
-        await self.message.edit(self.getPartyMessage(ROBIN_GUILD.ROLES))
+        await self.allianceCheck(self.parties)
+        await self.message.edit(self.getPartyMessage(self.ROLES))
 
     async def allianceCheck(self, parties:list[RandomParty]):
         if self.membersNum() == 4 and self.alliance is None:
@@ -206,7 +212,7 @@ class RandomParty(Party):
     def membersNum(self) -> int:
         return len(self.members)
 
-    def getPartyMessage(self, guildRolesEmoji:bidict[Role,Emoji]) -> str:
+    def getPartyMessage(self, guildRolesEmoji:dict[Role,Emoji]) -> str:
         msg = ''
         if self.free:
             msg += '## 途中抜けOK\n'
@@ -223,7 +229,7 @@ class RandomParty(Party):
         print(f'Join request Party:{self.number} {member}')
         if self.isEmpty(): # パーティが空だった
             print('パーティが空')
-            participant = Participant(member, set(role for role in member.roles if role in ROBIN_GUILD.ROLES.keys()))
+            participant = Participant(member, set(role for role in member.roles if role in self.ROLES.keys()))
             await self.joinMember(participant)
             return True
         if member in map(lambda x:x.user, self.members): # 自パーティだった

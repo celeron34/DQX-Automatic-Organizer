@@ -1,0 +1,114 @@
+"""Independent role bot. Importing this module does not construct or run a bot."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+from pathlib import Path
+
+import discord
+
+from .commands import register_commands
+from .views import RoleManageView
+
+SETTINGS_CONTENT = '## 追加・削除したいロールをタップ\n-# role-bot:settings'
+
+
+class RoleBotApplication:
+    def __init__(self, bot, guild_configs):
+        self.bot = bot
+        self.guild_configs = {int(config['guildID']): config for config in guild_configs}
+        self.messages = {}
+        self.views = {}
+        self._locks = {guild_id: asyncio.Lock() for guild_id in self.guild_configs}
+        self._ready = set()
+
+    def make_view(self, guild_id):
+        guild = self.bot.get_guild(guild_id)
+        if guild is None:
+            raise ValueError(f'Role bot has not joined configured guild {guild_id}')
+        roles = {}
+        for setting in self.guild_configs[guild_id]['settingRoles']:
+            role = guild.get_role(int(setting['role']))
+            if role is None:
+                raise ValueError(f"Configured role {setting['role']} is unavailable")
+            roles[setting['name']] = {
+                'role': role, 'emoji': self.bot.get_emoji(int(setting['emoji'])),
+            }
+        return RoleManageView(roles)
+
+    async def publish_settings(self, guild_id):
+        """Update only this bot's settings message; never purge a channel."""
+        async with self._locks[guild_id]:
+            config = self.guild_configs[guild_id]
+            channel = self.bot.get_channel(int(config['channels']['command']))
+            if channel is None or channel.guild.id != guild_id:
+                raise ValueError(f'Role settings channel is unavailable in guild {guild_id}')
+            view = self.make_view(guild_id)
+            message = self.messages.get(guild_id)
+            if message is None:
+                # Restore ownership after a process restart without touching other bots.
+                async for candidate in channel.history(limit=100):
+                    if candidate.author.id == self.bot.user.id and candidate.content == SETTINGS_CONTENT:
+                        message = candidate
+                        break
+            if message is not None:
+                try:
+                    await message.edit(content=SETTINGS_CONTENT, view=view)
+                except discord.NotFound:
+                    message = None
+            if message is None:
+                message = await channel.send(SETTINGS_CONTENT, view=view)
+            old_view = self.views.get(guild_id)
+            if old_view is not None:
+                old_view.stop()
+            self.messages[guild_id] = message
+            self.views[guild_id] = view
+            self.bot.add_view(view, message_id=message.id)
+            return message
+
+    async def on_ready(self):
+        for guild_id in self.guild_configs:
+            if guild_id in self._ready:
+                continue
+            try:
+                await self.publish_settings(guild_id)
+            except Exception:
+                logging.exception('Could not publish role settings for guild %s', guild_id)
+            else:
+                self._ready.add(guild_id)
+
+    async def on_raw_message_delete(self, payload):
+        message = self.messages.get(payload.guild_id)
+        if message is None or message.id != payload.message_id:
+            return
+        self.messages.pop(payload.guild_id, None)
+        await self.publish_settings(payload.guild_id)
+
+
+def create_bot(config_path='IDs.json', *, guild_configs=None):
+    """Construct a role bot explicitly; token loading belongs to the entry point."""
+    if guild_configs is None:
+        with Path(config_path).open(encoding='utf-8') as stream:
+            guild_configs = json.load(stream)
+    intents = discord.Intents.default()
+    intents.members = True
+    bot = discord.Bot(intents=intents)
+    application = RoleBotApplication(bot, guild_configs)
+    bot.application = application
+    bot.add_listener(application.on_ready, 'on_ready')
+    bot.add_listener(application.on_raw_message_delete, 'on_raw_message_delete')
+    register_commands(bot, application)
+    return bot
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='DQX ロール管理Bot')
+    parser.add_argument('--config', default='IDs.json')
+    parser.add_argument('--token-file', default='role_token.json')
+    args = parser.parse_args(argv)
+    with Path(args.token_file).open(encoding='utf-8') as stream:
+        token = json.load(stream)['token']
+    create_bot(args.config).run(token)

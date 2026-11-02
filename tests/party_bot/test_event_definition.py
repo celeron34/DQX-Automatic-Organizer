@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timedelta
 
-from event_definition import EventDefinition, EventInstance, EventPhase
+from party_bot.events.definition import EventDefinition, EventInstance, EventPhase
 
 
 class EventDefinitionTests(unittest.TestCase):

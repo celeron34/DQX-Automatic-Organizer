@@ -1,0 +1,289 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime as dt, timedelta
+from typing import Any, Awaitable, Callable
+
+import discord
+
+from party_bot.services.defense_schedule import now_jst
+
+
+@dataclass(frozen=True)
+class ViewContext:
+    get_guild: Callable[[], Any]
+    get_event: Callable[[], Any]
+    search_party: Callable[..., Any]
+    light_party_type: type
+    speed_party_type: type
+    make_participant: Callable[..., Any]
+    make_guest: Callable[[], Any]
+    check_role_right: Callable[..., Awaitable[bool]]
+    create_party: Callable[..., Awaitable[None]]
+    format_recruit_message: Callable[[str, dt, int], str]
+    report_error: Callable[[Exception], None]
+    reboot: Callable[..., Awaitable[None]]
+    schedule_reboot: Callable[[discord.TextChannel | bool], None]
+
+    @property
+    def guild(self):
+        return self.get_guild()
+
+    @property
+    def event(self):
+        return self.get_event()
+
+
+class EventView(discord.ui.View):
+    """Controls belong to a single event and share its mutation lock."""
+
+    def __init__(self, *items, duration=None, timeout=None, disable_on_timeout=True, context):
+        self.context = context
+        self.duration = duration
+        super().__init__(*items, timeout=duration if duration is not None else timeout,
+                         disable_on_timeout=False if duration is not None else disable_on_timeout)
+
+    async def on_timeout(self):
+        self.disable_all_items()
+        if self.message:
+            await self.message.edit(view=self)
+
+    def active(self):
+        event = self.context.event
+        return (event is not None and not getattr(event, 'completed', False)
+                and getattr(event, 'failed_phase', None) is None)
+
+    async def ensure_active(self, interaction):
+        if not self.active():
+            await interaction.response.send_message('このイベントは終了または停止しています', ephemeral=True)
+            return False
+        return True
+
+    async def interaction_check(self, interaction):
+        if not await self.ensure_active(interaction):
+            return False
+        if self.context.guild.MEMBER_ROLE not in interaction.user.roles:
+            await interaction.response.send_message('参加権がありません', ephemeral=True, delete_after=5)
+            return False
+        return True
+
+    def party_for(self, interaction):
+        return self.context.search_party(interaction.message, self.context.event.parties or [])
+
+    async def owned_party(self, interaction):
+        if not await self.interaction_check(interaction):
+            return None
+        party = self.party_for(interaction)
+        if party is None or not party.isMember(interaction.user):
+            await interaction.response.send_message('パーティ外からの操作はできません', ephemeral=True, delete_after=5)
+            return None
+        return party
+
+
+class ApproveView(EventView):
+    def party_for(self, interaction):
+        return self.context.search_party(interaction.channel, self.context.event.parties or [])
+
+    async def on_timeout(self):
+        if self.context.event is not None and self.message:
+            async with self.context.event.interaction_lock:
+                party = self.context.search_party(self.message.channel, self.context.event.parties or [])
+                member = party.joins.pop(self.message, None) if party else None
+                if member is not None:
+                    if party.message:
+                        await party.message.remove_reaction(self.context.guild.RECRUITING_EMOJI, member)
+                    await self.context.guild.PARTY_CH.send(
+                        f'{member.mention} パーティ{party.number}の参加申請がタイムアウト', delete_after=30)
+        await super().on_timeout()
+
+    @discord.ui.button(label='承認', style=discord.ButtonStyle.blurple)
+    async def approve(self, button, interaction):
+        if not await self.ensure_active(interaction):
+            return
+        async with self.context.event.interaction_lock:
+            party = await self.owned_party(interaction)
+            if party is None:
+                return
+            member = party.joins.get(interaction.message)
+            if member is None:
+                await interaction.response.send_message('この参加申請は終了しています', ephemeral=True)
+                return
+            if party.membersNum() >= party.limit:
+                await party.removeJoinRequest(member)
+                await interaction.response.send_message('パーティは満員です', ephemeral=True)
+                return
+            if any(isinstance(p, self.context.speed_party_type) and p.isMember(member)
+                   for p in self.context.event.parties or []):
+                await interaction.response.send_message('フルパーティメンバは移動できません', ephemeral=True)
+                return
+            await interaction.response.defer()
+            for previous in self.context.event.parties or []:
+                if (isinstance(previous, self.context.light_party_type)
+                        and previous is not party and previous.isMember(member)):
+                    await previous.removeMember(member)
+                    break
+            await party.removeJoinRequest(member)
+            roles = set(member.roles) & set(self.context.guild.ROLES)
+            await party.joinMember(self.context.make_participant(member, roles))
+            self.disable_all_items()
+            self.stop()
+            await interaction.message.edit(view=DummyApproveView())
+
+
+class DummyApproveView(discord.ui.View):
+    def __init__(self, *items, timeout=None, disable_on_timeout=True):
+        super().__init__(*items, timeout=timeout, disable_on_timeout=disable_on_timeout)
+
+    @discord.ui.button(label='承認', disabled=True, style=discord.ButtonStyle.blurple)
+    async def approve(self, button, interaction):
+        pass
+
+
+class PartyView(EventView):
+    async def interaction_check(self, interaction):
+        if not await super().interaction_check(interaction):
+            return False
+        party = self.party_for(interaction)
+        if party is None or not party.isMember(interaction.user):
+            await interaction.response.send_message('パーティ外からの操作はできません', ephemeral=True, delete_after=5)
+            return False
+        return True
+
+    @discord.ui.button(label='パーティを抜ける', style=discord.ButtonStyle.gray, row=2)
+    async def leaveParty(self, button, interaction):
+        if not await self.ensure_active(interaction):
+            return
+        async with self.context.event.interaction_lock:
+            party = await self.owned_party(interaction)
+            if party is None:
+                return
+            await interaction.response.defer()
+            await party.removeMember(interaction.user)
+            if party.thread:
+                await party.thread.remove_user(interaction.user)
+            if party.isEmpty():
+                await party.removeJoinRequest()
+                self.context.event.parties.remove(party)
+                if party.message:
+                    await party.message.delete()
+
+    @discord.ui.button(label='ゲスト追加', style=discord.ButtonStyle.green, row=1)
+    async def addGuest(self, button, interaction):
+        if not await self.ensure_active(interaction):
+            return
+        async with self.context.event.interaction_lock:
+            party = await self.owned_party(interaction)
+            if party is None:
+                return
+            if party.membersNum() >= party.limit:
+                await interaction.response.send_message('パーティは満員です', ephemeral=True)
+                return
+            await interaction.response.defer()
+            await party.joinMember(self.context.make_guest())
+
+    @discord.ui.button(label='ゲスト削除', style=discord.ButtonStyle.red, row=1)
+    async def removeGuest(self, button, interaction):
+        if not await self.ensure_active(interaction):
+            return
+        async with self.context.event.interaction_lock:
+            party = await self.owned_party(interaction)
+            if party is None:
+                return
+            await interaction.response.defer()
+            await party.removeGuest()
+
+
+class FormationTopView(EventView):
+    @discord.ui.button(label='新規パーティ生成', style=discord.ButtonStyle.blurple)
+    async def newPartyButton(self, button, interaction):
+        if not await self.ensure_active(interaction):
+            return
+        async with self.context.event.interaction_lock:
+            if not await self.interaction_check(interaction):
+                return
+            if not (set(interaction.user.roles) & set(self.context.guild.ROLES)):
+                await interaction.response.send_message('ロールが設定されていません', ephemeral=True)
+                return
+            if self.context.event.parties is None:
+                await interaction.response.send_message('編成がまだ完了していません', ephemeral=True)
+                return
+            if any(isinstance(p, self.context.speed_party_type) and p.isMember(interaction.user)
+                   for p in self.context.event.parties):
+                await interaction.response.send_message('フルパーティメンバは新規パーティを生成できません', ephemeral=True)
+                return
+            await interaction.response.defer()
+            for party in list(self.context.event.parties):
+                if isinstance(party, self.context.light_party_type) and party.isMember(interaction.user):
+                    await party.removeMember(interaction.user)
+                    break
+            await self.context.create_party(interaction.user, free=True, event=self.context.event)
+
+
+class RecruitView(EventView):
+    def __init__(self, msg, duration=None, *items, **kwargs):
+        self.msg = msg
+        super().__init__(*items, duration=duration, **kwargs)
+
+    async def recruitment_open(self, interaction):
+        if not await self.interaction_check(interaction):
+            return False
+        event = self.context.event
+        if (event.parties is not None or not event.starts_at - timedelta(minutes=30)
+                <= now_jst() < event.starts_at - timedelta(minutes=10)):
+            await interaction.response.send_message('募集受付は終了しています', ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label='参加', style=discord.ButtonStyle.green)
+    async def joinRecruit(self, button, interaction):
+        if not await self.ensure_active(interaction):
+            return
+        async with self.context.event.interaction_lock:
+            if not await self.recruitment_open(interaction):
+                return
+            if not set(interaction.user.roles) & set(self.context.guild.ROLES):
+                await interaction.response.send_message('ロールが設定されていません', ephemeral=True)
+                return
+            members = self.context.event.recruiting_members
+            if interaction.user in members:
+                await interaction.response.send_message('参加済です', ephemeral=True)
+                return
+            members.append(interaction.user)
+            await interaction.response.send_message('参加を受け付けました', ephemeral=True, delete_after=10)
+            await self.update_recruitment(interaction)
+
+    @discord.ui.button(label='辞退', style=discord.ButtonStyle.red)
+    async def leaveRecruit(self, button, interaction):
+        if not await self.ensure_active(interaction):
+            return
+        async with self.context.event.interaction_lock:
+            if not await self.recruitment_open(interaction):
+                return
+            members = self.context.event.recruiting_members
+            if interaction.user in members:
+                members.remove(interaction.user)
+                await interaction.message.remove_reaction(self.context.guild.RECRUITING_EMOJI, interaction.user)
+            await interaction.response.send_message('辞退を受け付けました', ephemeral=True, delete_after=10)
+            await self.update_recruitment(interaction)
+
+    async def update_recruitment(self, interaction):
+        event = self.context.event
+        await interaction.message.edit(content=self.context.format_recruit_message(self.msg, event.starts_at, len(event.recruiting_members)))
+        await self.context.guild.RECRUIT_LOG_CH.send(
+            f'{event.starts_at:%Y-%m-%d %H:%M} 現在の参加数: {len(event.recruiting_members)}')
+
+
+class RebootView(discord.ui.View):
+    def __init__(self, *items, timeout=None, disable_on_timeout=True, context):
+        self.context = context
+        super().__init__(*items, timeout=timeout, disable_on_timeout=disable_on_timeout)
+
+    @discord.ui.button(label='全イベント終了後に再起動', style=discord.ButtonStyle.green)
+    async def scheduleReboot(self, button, interaction):
+        self.context.schedule_reboot(interaction.channel)
+        self.disable_all_items()
+        await interaction.response.edit_message(view=self)
+
+    @discord.ui.button(label='すぐに再起動', style=discord.ButtonStyle.red)
+    async def justReboot(self, button, interaction):
+        await self.context.reboot(interaction)

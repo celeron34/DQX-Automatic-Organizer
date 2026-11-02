@@ -2,7 +2,7 @@ import unittest
 
 from datetime import datetime, timedelta
 
-from dqx_ise import build_schedule_entries, get_file_names, get_force_ids
+from party_bot.services.defense_schedule import build_schedule_entries, get_file_names, get_force_ids
 
 
 class FakeElement:

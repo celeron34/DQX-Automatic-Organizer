@@ -1,0 +1,147 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+from party_bot.events.definition import EventDefinition, EventInstance
+from party_bot.main import PartyApplication, create_bot
+from party_bot.services.defense_schedule import now_jst
+from party_bot.services.defense_schedule import DefenseScheduleEntry
+from party_bot.services.settings import load_selections
+from party_bot.ui.reactions import handle_reaction
+from datetime import timedelta
+
+
+class ApplicationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+        self.config = self.directory / 'IDs.json'
+        self.config.write_text(json.dumps([{
+            'guildID': 123, 'channels': {'party': 1, 'party-log': 2, 'develop': 3, 'recluit-log': 4},
+            'emojis': {'recluting': 1, 'fullparty': 2, 'lightparty': 3},
+            'raidRoles': {'healer': {'role': 10, 'emoji': 10, 'count': 1}},
+            'roles': {'member': 20, 'priority': 30, 'staticPriority': 40, 'master': 50, 'liteParty': 60}
+        }]), encoding='utf-8')
+        self.roles = {key: object() for key in (10, 20, 30, 40, 50, 60)}
+        self.guild = SimpleNamespace(id=123, get_role=lambda key: self.roles.get(key))
+        self.client = SimpleNamespace(get_guild=lambda key: self.guild, get_channel=Mock(),
+                                      get_emoji=lambda key: f'emoji{key}', user=object())
+        self.app = PartyApplication(self.client, config=self.config, data_dir=self.directory,
+                                    selections=self.directory / 'schedules.json')
+
+    async def test_fetch_keeps_live_event_and_context(self):
+        await self.app.fetch()
+        state = self.app.states[123]
+        event = state.add_event(EventDefinition(title='first', starts_at=now_jst()))
+        event.parties = []
+        context = self.app.party_context(state, event)
+        await self.app.fetch()
+        self.assertIs(self.app.states[123], state)
+        self.assertIs(self.app.states[123].events[0], event)
+        self.assertIs(context.guild, state)
+        self.assertIs(context.event, event)
+        self.assertFalse(hasattr(state, 'timeTable'))
+
+    async def test_selected_forces_round_trip(self):
+        await self.app.fetch()
+        self.app.states[123].selected_force_ids = {None, 2, 23}
+        self.app.save_selections()
+        self.assertEqual(load_selections(self.app.selections_path), {123: {None, 2, 23}})
+        await self.app.fetch()
+        self.assertEqual(self.app.states[123].selected_force_ids, {None, 2, 23})
+
+    async def test_reconnect_does_not_start_second_loop(self):
+        self.app.loop = SimpleNamespace(is_running=Mock(side_effect=[False, True]), start=Mock())
+        await self.app.on_ready()
+        await self.app.on_ready()
+        self.app.loop.start.assert_called_once()
+
+    async def test_reaction_join_routes_only_owning_event(self):
+        await self.app.fetch()
+        state = self.app.states[123]
+        channel = SimpleNamespace(id=1)
+        first_message = SimpleNamespace(id=100, guild=self.guild, channel=channel)
+        second_message = SimpleNamespace(id=200, guild=self.guild, channel=channel)
+        first = EventInstance(EventDefinition(title='one', starts_at=now_jst()), parties=[], recruiting_message=first_message)
+        second = EventInstance(EventDefinition(title='two', starts_at=now_jst()), parties=[], recruiting_message=second_message)
+        state.events = [first, second]
+        factory = self.app.factories[123] = SimpleNamespace(auto_join=AsyncMock())
+        user = SimpleNamespace(roles=[self.roles[10], self.roles[20]])
+        await handle_reaction(self.app, SimpleNamespace(message=second_message, emoji=state.RECRUITING_EMOJI), user)
+        factory.auto_join.assert_awaited_once_with(user, second)
+        self.assertEqual(first.parties, [])
+
+    async def test_reboot_waits_for_live_event_in_another_guild(self):
+        await self.app.fetch()
+        event = EventInstance(EventDefinition(title='other', starts_at=now_jst()), parties=[])
+        self.app.states[999] = SimpleNamespace(events=[event], reboot_handled=False)
+        context = SimpleNamespace(channel=Mock(), respond=AsyncMock())
+        with patch('party_bot.main.subprocess.Popen') as popen:
+            await self.app.reboot(context)
+        popen.assert_not_called()
+        self.assertIs(self.app.reboot_request, context.channel)
+
+    async def test_real_bot_registers_commands_without_role_management(self):
+        bot = create_bot()
+        names = {command.name for command in bot.pending_application_commands}
+        self.assertTrue({'f-force', 'f-forces', 'f-formation', 'f-fetch'} <= names)
+        self.assertNotIn('role-settings', names)
+        await bot.close()
+
+    async def test_force_command_persists_selection_and_preserves_live_events(self):
+        from party_bot.commands import register_slash_commands
+        import discord
+
+        await self.app.fetch()
+        state = self.app.states[123]
+        live = state.add_event(EventDefinition(title='live', starts_at=now_jst()))
+        live.parties = []
+        starts_at = now_jst() + timedelta(hours=2)
+        self.app.get_schedule = AsyncMock(return_value=[DefenseScheduleEntry(starts_at, 2, False)])
+        bot = discord.Bot()
+        register_slash_commands(bot, self.app)
+        command = next(c for c in bot.pending_application_commands if c.name == 'f-force')
+        ctx = SimpleNamespace(guild=self.guild, author=SimpleNamespace(
+            guild_permissions=SimpleNamespace(manage_guild=True)),
+            respond=AsyncMock(), defer=AsyncMock())
+        await command.callback(ctx, force_id=2, enabled=True)
+        self.assertIn(2, state.selected_force_ids)
+        self.assertIn(2, load_selections(self.app.selections_path)[123])
+        self.assertTrue(any(e.definition.force_id == 2 for e in state.events))
+        await command.callback(ctx, force_id=2, enabled=False)
+        self.assertNotIn(2, state.selected_force_ids)
+        self.assertEqual(state.events, [live])
+        await bot.close()
+
+    async def test_force_command_rejects_non_operator(self):
+        from party_bot.commands import register_slash_commands
+        import discord
+
+        await self.app.fetch()
+        bot = discord.Bot()
+        register_slash_commands(bot, self.app)
+        command = next(c for c in bot.pending_application_commands if c.name == 'f-force')
+        ctx = SimpleNamespace(guild=self.guild, author=SimpleNamespace(
+            guild_permissions=SimpleNamespace(manage_guild=False)), respond=AsyncMock())
+        await command.callback(ctx, force_id=2)
+        self.assertEqual(self.app.states[123].selected_force_ids, {None})
+        ctx.respond.assert_awaited_once()
+        self.assertFalse(self.app.selections_path.exists())
+        await bot.close()
+
+
+class ImportTests(unittest.TestCase):
+    def test_import_has_no_bot_or_role_bot_dependency(self):
+        source = str(Path(__file__).resolve().parents[2] / 'src')
+        code = ('import sys; sys.path.insert(0, ' + repr(source) + '); '
+                'import party_bot.main as m; '
+                'assert not hasattr(m, "client"); '
+                'assert "role_bot.main" not in sys.modules')
+        result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)

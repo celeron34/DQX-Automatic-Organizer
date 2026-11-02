@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any
+import asyncio
+from uuid import uuid4
 
 
 class EventPhase(Enum):
@@ -16,6 +18,18 @@ class EventPhase(Enum):
     FORMATION = "formation"
     START = "start"
     FINISH = "finish"
+
+    @property
+    def offset(self) -> timedelta:
+        return timedelta(minutes={self.RECRUITING: -30, self.REMINDER: -15,
+                                  self.FORMATION: -10, self.START: 0, self.FINISH: 60}[self])
+
+    @classmethod
+    def due(cls, now: datetime, starts_at: datetime) -> list[EventPhase]:
+        """Catch up phases when a loop iteration is delayed."""
+        if now >= starts_at + cls.FINISH.offset:
+            return [cls.FINISH]
+        return [phase for phase in cls if now >= starts_at + phase.offset]
 
     @classmethod
     def at(cls, now: datetime, starts_at: datetime) -> EventPhase | None:
@@ -41,6 +55,7 @@ class EventDefinition:
     starts_at: datetime | None = None
     description: str = ""
     recruitment_text: str = ""
+    force_id: int | None = None
 
     @property
     def is_configured(self) -> bool:
@@ -53,6 +68,7 @@ class EventDefinition:
         starts_at: datetime | None = None,
         description: str | None = None,
         recruitment_text: str | None = None,
+        force_id: int | None | object = ...,
     ) -> None:
         """Update only supplied settings so Discord controls can configure incrementally."""
         if title is not None:
@@ -63,6 +79,8 @@ class EventDefinition:
             self.description = description
         if recruitment_text is not None:
             self.recruitment_text = recruitment_text
+        if force_id is not ...:
+            self.force_id = force_id
 
 
 @dataclass
@@ -74,6 +92,28 @@ class EventInstance:
     parties: list[Any] | None = None
     recruiting_message: Any = None
     processed_phases: set[EventPhase] = field(default_factory=set)
+    recruitment_template: str = ""
+    event_id: str = field(default_factory=lambda: uuid4().hex)
+    scheduled: bool = False
+    completed: bool = False
+    failed_phase: EventPhase | None = None
+    error: str | None = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
+    interaction_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
+
+    @property
+    def is_live(self) -> bool:
+        return not self.completed and bool(self.processed_phases or self.recruiting_message
+                                          or self.parties is not None or self.failed_phase or self.lock.locked())
+
+    @property
+    def title(self) -> str:
+        return self.definition.title or ("全兵団" if self.definition.force_id is None
+                                         else f"兵団ID {self.definition.force_id}")
+
+    @property
+    def schedule_key(self) -> tuple[datetime, int | None]:
+        return self.starts_at, self.definition.force_id
 
     @property
     def starts_at(self) -> datetime:

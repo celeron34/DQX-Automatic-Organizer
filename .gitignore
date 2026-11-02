@@ -1,5 +1,10 @@
 config.json
 token.json
+role_token.json
+schedules.json
+*.egg-info/
+build/
+dist/
 IDs.json
 reactionLog
 cache
