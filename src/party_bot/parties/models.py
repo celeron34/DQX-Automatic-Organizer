@@ -68,20 +68,21 @@ class Party:
 
 
 class LightParty(Party):
-    limit = 4
-
     def __init__(self, number, players=None, free=False, *, context):
         super().__init__(number, context=context)
+        self.limit = context.event.definition.light_party_limit
+        if type(self.limit) is not int or not 1 <= self.limit <= 99:
+            raise ValueError('Light party capacity must be an integer between 1 and 99')
         self.members = list(players or [])
         if len(self.members) > self.limit:
-            raise ValueError('A light party supports at most four members')
+            raise ValueError(f'A light party supports at most {self.limit} members')
         self.threadControlMessage = None
         self.alliance = None
         self.free = free
 
     async def addAllianceParty(self, party):
         if (party is self or party not in (self.context.event.parties or [])
-                or self.membersNum() != 4 or party.membersNum() != 4
+                or self.membersNum() != self.limit or party.membersNum() != party.limit
                 or self.alliance is not None or party.alliance is not None):
             return False
         self.alliance = party
@@ -120,7 +121,7 @@ class LightParty(Party):
         if self.membersNum() == self.limit and self.alliance is None:
             for party in parties:
                 if (isinstance(party, LightParty) and party is not self
-                        and party.membersNum() == self.limit and party.alliance is None):
+                        and party.membersNum() == party.limit and party.alliance is None):
                     if await self.addAllianceParty(party):
                         break
 

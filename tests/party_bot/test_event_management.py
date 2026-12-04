@@ -54,11 +54,12 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
 
     def message(self, message_id, channel_id=9):
         return SimpleNamespace(id=message_id, channel=self.channels[channel_id], edit=AsyncMock(),
-                               add_reaction=AsyncMock(), jump_url=f'message/{message_id}', reactions=[])
+                               add_reaction=AsyncMock(), remove_reaction=AsyncMock(),
+                               jump_url=f'message/{message_id}', reactions=[])
 
     async def test_create_saves_fields_and_restores_once_without_scraping(self):
         event = await self.create(recruitment_text='参加者 {count}人', channel=self.channels[9],
-                                  ends_at='2030-01-02 23:00')
+                                  end_after=120)
         event_id = event.event_id
         restored, = await self.restart()
         await self.app.fetch()
@@ -73,7 +74,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         event = await self.create()
         command, ctx = await self.command('f-event-edit')
         await command.callback(ctx, event_id=event.event_id[:8], title='変更後',
-                               starts_at='2030-01-03 21:00', ends_at='2030-01-03 23:00',
+                               starts_at='2030-01-03 21:00', end_after=120,
                                recruitment_text='募集文', channel=self.channels[9])
         self.assertEqual(event.title, '変更後')
         with patch.object(self.app, 'save_events', side_effect=OSError('disk full')):
@@ -87,7 +88,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_end_channel_and_empty_edit_do_not_change_events(self):
         command, ctx = await self.command('f-formation')
         foreign = SimpleNamespace(id=8, guild=SimpleNamespace(id=999))
-        for kwargs in ({'ends_at': '2030-01-02 20:00'}, {'channel': foreign}):
+        for kwargs in ({'end_after': 0}, {'channel': foreign}):
             await command.callback(ctx, title='周回', starts_at='2030-01-02 21:00', **kwargs)
             self.assertEqual(self.app.states[123].events, [])
         event = await self.create()
@@ -141,7 +142,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(event.cancelled)
 
     async def test_custom_end_controls_completion_and_survives_default_end_time(self):
-        event = await self.create(ends_at='2030-01-03 00:00')
+        event = await self.create(end_after=180)
         event.processed_phases.update(p for p in EventPhase if p is not EventPhase.FINISH)
         runtime = self.app.schedulers[123].runtime
         await advance_event(runtime, event, event.starts_at + timedelta(hours=1))
@@ -312,7 +313,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('復元に失敗', saved['error'])
 
     async def test_custom_end_is_used_for_formation_control_lifetime(self):
-        event = await self.create(channel=self.channels[9], ends_at='2030-01-03 00:00')
+        event = await self.create(channel=self.channels[9], end_after=180)
         event.recruiting_message = self.message(55)
         self.channels[9].fetch_message.return_value = event.recruiting_message
         self.channels[9].send.return_value = self.message(56)
@@ -351,3 +352,296 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         event.recruiting_message = self.message(55, channel_id=1)
         state.PARTY_CH = self.channels[9]
         self.assertIs(event.channel(state), self.channels[1])
+
+    async def test_relative_times_are_saved_and_move_with_start_time(self):
+        event = await self.create(recruit_before=90, remind_before=30, end_after=120)
+        self.assertEqual(event.recruit_at, datetime(2030, 1, 2, 19, 30))
+        self.assertEqual(event.remind_at, datetime(2030, 1, 2, 20, 30))
+        edit, ctx = await self.command('f-event-edit')
+        await edit.callback(ctx, event_id=event.event_id, starts_at='2030-01-03 22:00')
+        restored, = await self.restart()
+        self.assertEqual(restored.recruit_at, datetime(2030, 1, 3, 20, 30))
+        self.assertEqual(restored.remind_at, datetime(2030, 1, 3, 21, 30))
+        self.assertEqual(restored.ends_at, datetime(2030, 1, 4))
+
+    async def test_recruitment_and_reminder_run_once_at_relative_boundaries(self):
+        event = await self.create(recruit_before=90, remind_before=30)
+        self.channels[1].send.return_value = self.message(55, channel_id=1)
+        runtime = self.app.schedulers[123].runtime
+        await advance_event(runtime, event, event.recruit_at - timedelta(seconds=1))
+        self.channels[1].send.assert_not_awaited()
+        await advance_event(runtime, event, event.recruit_at)
+        await advance_event(runtime, event, event.remind_at - timedelta(seconds=1))
+        self.assertEqual(self.channels[1].send.await_count, 1)
+        await advance_event(runtime, event, event.remind_at)
+        await advance_event(runtime, event, event.remind_at + timedelta(seconds=1))
+        self.assertEqual(self.channels[1].send.await_count, 2)
+        self.assertIn('開始 01/02 21:00', self.channels[1].send.call_args.args[0])
+        self.assertIn('編成 20:50', self.channels[1].send.call_args.args[0])
+
+    async def test_reminder_defaults_to_disabled_and_can_be_enabled_then_removed(self):
+        event = await self.create()
+        self.assertIsNone(event.remind_at)
+        self.assertNotIn(EventPhase.REMINDER, event.due_phases(event.starts_at))
+        edit, ctx = await self.command('f-event-edit')
+        await edit.callback(ctx, event_id=event.event_id, remind_before=20)
+        self.assertEqual(event.remind_at, event.starts_at - timedelta(minutes=20))
+        await edit.callback(ctx, event_id=event.event_id, remind_before=0)
+        restored, = await self.restart()
+        self.assertIsNone(restored.remind_at)
+        self.channels[1].send.return_value = self.message(55, channel_id=1)
+        runtime = self.app.schedulers[123].runtime
+        await advance_event(runtime, restored, restored.recruit_at)
+        await advance_event(runtime, restored, restored.starts_at - timedelta(minutes=11))
+        self.assertEqual(self.channels[1].send.await_count, 1)
+
+    async def test_invalid_relative_times_do_not_create_event(self):
+        create, ctx = await self.command('f-formation')
+        for options in ({'recruit_before': 10}, {'recruit_before': 15, 'remind_before': 20},
+                        {'remind_before': 10}, {'remind_before': -1}, {'end_after': 0},
+                        {'recruit_before': 525601}):
+            with self.subTest(options=options):
+                await create.callback(ctx, title='周回', starts_at='2030-01-02 21:00', **options)
+                self.assertEqual(self.app.states[123].events, [])
+
+    async def test_edit_and_role_changes_use_configured_recruitment_boundary(self):
+        event = await self.create(recruit_before=90)
+        edit, ctx = await self.command('f-event-edit')
+        with patch('party_bot.commands.now_jst', return_value=event.starts_at - timedelta(minutes=60)):
+            await edit.callback(ctx, event_id=event.event_id, title='不可')
+        self.assertEqual(event.title, '周回')
+        self.assertIn('募集開始前', ctx.respond.call_args.args[0])
+        event.definition.recruit_before = 20
+        with patch('party_bot.commands.now_jst', return_value=event.starts_at - timedelta(minutes=25)):
+            await edit.callback(ctx, event_id=event.event_id, title='変更可')
+        self.assertEqual(event.title, '変更可')
+
+    async def test_relative_recruitment_window_applies_to_reactions_and_buttons(self):
+        from party_bot.ui.reactions import handle_reaction
+        from party_bot.ui.views import RecruitView
+
+        event = await self.create(recruit_before=90)
+        state = self.app.states[123]
+        event.recruiting_message = self.message(55)
+        event.recruiting_message.guild = self.guild
+        event.recruitment_template = '募集 {count}'
+        user = SimpleNamespace(id=100, display_name='参加者', roles=[self.roles[20], self.roles[10]])
+        now = event.starts_at - timedelta(minutes=60)
+        reaction = SimpleNamespace(message=event.recruiting_message, emoji=state.RECRUITING_EMOJI)
+        with patch('party_bot.ui.reactions.now_jst', return_value=now):
+            await handle_reaction(self.app, reaction, user)
+        self.assertEqual(event.recruiting_members, [user])
+        view = RecruitView('募集', context=self.app.view_context(state, event))
+        interaction = SimpleNamespace(user=user, response=SimpleNamespace(send_message=AsyncMock()))
+        with patch('party_bot.ui.views.now_jst', return_value=now):
+            self.assertTrue(await view.recruitment_open(interaction))
+        with patch('party_bot.ui.views.now_jst', return_value=event.recruit_at - timedelta(seconds=1)):
+            self.assertFalse(await view.recruitment_open(interaction))
+
+    async def test_legacy_absolute_end_is_migrated_to_relative_duration(self):
+        event = await self.create()
+        data = json.loads(self.app.event_store.path.read_text(encoding='utf-8'))
+        saved = data['123'][0]
+        for key in ('recruit_before', 'remind_before', 'end_after'):
+            saved.pop(key)
+        saved['ends_at'] = '2030-01-02T23:00:00'
+        self.app.event_store.path.write_text(json.dumps(data), encoding='utf-8')
+        restored, = await self.restart()
+        self.assertEqual(restored.definition.end_after, 120)
+        self.assertEqual(restored.definition.remind_before, 15)
+        self.assertEqual(restored.definition.recruit_before, 30)
+        self.assertEqual(restored.ends_at, datetime(2030, 1, 2, 23))
+
+    async def test_light_capacity_can_be_created_edited_and_restored(self):
+        event = await self.create(light_party_limit=3)
+        other = await self.create()
+        edit, ctx = await self.command('f-event-edit')
+        await edit.callback(ctx, event_id=event.event_id[:8], light_party_limit=6)
+        self.assertEqual(event.definition.light_party_limit, 6)
+        self.assertEqual(other.definition.light_party_limit, 4)
+        restored = await self.restart()
+        self.assertEqual(next(e for e in restored if e.event_id == event.event_id).definition.light_party_limit, 6)
+        listing, ctx = await self.command('f-events')
+        await listing.callback(ctx)
+        self.assertIn('定員: 6人', ctx.respond.call_args.args[0])
+
+    async def test_invalid_light_capacity_is_rejected_without_creating_or_changing_events(self):
+        create, ctx = await self.command('f-formation')
+        for limit in (0, -1, 100):
+            await create.callback(ctx, title='周回', starts_at='2030-01-02 21:00', light_party_limit=limit)
+            self.assertEqual(self.app.states[123].events, [])
+        event = await self.create(light_party_limit=3)
+        edit, ctx = await self.command('f-event-edit')
+        await edit.callback(ctx, event_id=event.event_id, light_party_limit=0)
+        self.assertEqual(event.definition.light_party_limit, 3)
+
+    async def test_light_formation_groups_use_each_events_capacity(self):
+        first = await self.create(light_party_limit=3)
+        second = await self.create(light_party_limit=6)
+        participants = [Participant(self.guild.get_member(i), {self.roles[10]}) for i in range(7)]
+        factory = self.app.factories[123]
+        for event, count in ((first, 3), (second, 2)):
+            with self.subTest(capacity=event.definition.light_party_limit):
+                parties = factory.light(participants, 0, event)
+                self.assertEqual(len(parties), count)
+                self.assertEqual(sum(p.membersNum() for p in parties), 7)
+                self.assertTrue(all(p.limit == event.definition.light_party_limit for p in parties))
+                self.assertTrue(all(p.membersNum() <= p.limit for p in parties))
+
+    async def test_automatic_join_uses_capacity_and_includes_pending_requests(self):
+        event = await self.create(light_party_limit=6)
+        state = self.app.states[123]
+        party = LightParty(1, [Guest()] * 4, context=self.app.party_context(state, event))
+        party.joinRequest = AsyncMock()
+        party.joins = {object(): object()}
+        event.parties = [party]
+        user = self.guild.get_member(100)
+        factory = self.app.factories[123]
+        await factory.auto_join(user, event)
+        party.joinRequest.assert_awaited_once_with(user)
+        party.joins[object()] = object()
+        with patch.object(factory, 'create', new_callable=AsyncMock) as create:
+            await factory.auto_join(user, event)
+            create.assert_awaited_once_with(user, event=event)
+
+    async def test_formed_party_restores_capacity_above_four(self):
+        event = await self.create(light_party_limit=6)
+        party = LightParty(1, [Guest()] * 5, context=self.app.party_context(self.app.states[123], event))
+        event.parties = [party]
+        self.app.save_events()
+        restored, = await self.restart()
+        self.assertEqual(restored.parties[0].limit, 6)
+        self.assertEqual(restored.parties[0].membersNum(), 5)
+
+    async def test_old_saved_events_default_to_four_member_light_parties(self):
+        await self.create()
+        data = json.loads(self.app.event_store.path.read_text(encoding='utf-8'))
+        data['123'][0].pop('light_party_limit')
+        self.app.event_store.path.write_text(json.dumps(data), encoding='utf-8')
+        restored, = await self.restart()
+        party = LightParty(1, context=self.app.party_context(self.app.states[123], restored))
+        self.assertEqual(party.limit, 4)
+
+    async def test_participation_removes_only_bot_reaction_and_bot_removal_does_not_withdraw_user(self):
+        from party_bot.ui.reactions import handle_reaction
+
+        event = await self.create()
+        state = self.app.states[123]
+        message = self.message(55)
+        message.guild = self.guild
+        event.recruiting_message = message
+        event.recruitment_template = '募集 {count}'
+        user = SimpleNamespace(id=100, display_name='参加者', roles=[self.roles[20], self.roles[10]])
+        reaction = SimpleNamespace(message=message, emoji=state.RECRUITING_EMOJI, me=True)
+        with patch('party_bot.ui.reactions.now_jst', return_value=event.recruit_at):
+            await handle_reaction(self.app, reaction, user)
+            await handle_reaction(self.app, reaction, self.client.user, remove=True)
+        message.remove_reaction.assert_awaited_once_with(state.RECRUITING_EMOJI, self.client.user)
+        self.assertEqual(event.recruiting_members, [user])
+        self.assertIn('1', message.edit.call_args.kwargs['content'])
+
+    async def test_accepted_party_join_request_removes_bot_reaction(self):
+        from party_bot.ui.reactions import handle_reaction
+
+        event = await self.create()
+        state = self.app.states[123]
+        party = LightParty(1, context=self.app.party_context(state, event))
+        party.message = self.message(55)
+        party.message.guild = self.guild
+        party.joinRequest = AsyncMock(return_value=True)
+        event.parties = [party]
+        user = SimpleNamespace(id=100, roles=[self.roles[20], self.roles[10]])
+        reaction = SimpleNamespace(message=party.message, emoji=state.RECRUITING_EMOJI, me=True)
+        await handle_reaction(self.app, reaction, user)
+        party.message.remove_reaction.assert_awaited_once_with(state.RECRUITING_EMOJI, self.client.user)
+        party.message.remove_reaction.reset_mock()
+        party.joinRequest.return_value = False
+        await handle_reaction(self.app, reaction, user)
+        party.message.remove_reaction.assert_not_awaited()
+
+    async def test_unauthorized_participation_keeps_bot_reaction(self):
+        from party_bot.ui.reactions import handle_reaction
+
+        event = await self.create()
+        state = self.app.states[123]
+        event.recruiting_message = self.message(55)
+        event.recruiting_message.guild = self.guild
+        user = SimpleNamespace(id=100, roles=[])
+        reaction = SimpleNamespace(message=event.recruiting_message, emoji=state.RECRUITING_EMOJI, me=True)
+        with patch('party_bot.ui.reactions.now_jst', return_value=event.recruit_at):
+            await handle_reaction(self.app, reaction, user)
+        event.recruiting_message.remove_reaction.assert_awaited_once_with(state.RECRUITING_EMOJI, user)
+        self.assertEqual(event.recruiting_members, [])
+
+    async def test_template_save_select_restore_and_changes_are_independent(self):
+        original = await self.create(light_party_limit=6)
+        original.definition.formation = {10: 2, 30: 1}
+        save, ctx = await self.command('f-template-save')
+        await save.callback(ctx, name='周回用', event_id=original.event_id[:8])
+        created = await self.create(template='周回用')
+        overridden = await self.create(template='周回用', light_party_limit=3)
+        self.assertEqual(created.definition.formation, {10: 2, 30: 1})
+        self.assertEqual(created.definition.light_party_limit, 6)
+        self.assertEqual(overridden.definition.light_party_limit, 3)
+        original.definition.formation[10] = 5
+        await save.callback(ctx, name='周回用', event_id=original.event_id[:8])
+        self.assertEqual(created.definition.formation[10], 2)
+        delete, ctx = await self.command('f-template-delete')
+        await delete.callback(ctx, name='周回用')
+        self.assertEqual(created.definition.formation, {10: 2, 30: 1})
+        restored = await self.restart()
+        self.assertEqual(next(e for e in restored if e.event_id == created.event_id).definition.light_party_limit, 6)
+        self.assertEqual(self.app.formation_templates.names(123), [])
+
+    async def test_default_template_survives_restart_and_can_be_selected_from_candidates(self):
+        save, ctx = await self.command('f-template-save')
+        await save.callback(ctx, name='標準編成')
+        await self.restart()
+        create, ctx = await self.command('f-formation')
+        option = next(option for option in create.options if option.name == 'template')
+        choices = await option.autocomplete(SimpleNamespace(interaction=SimpleNamespace(guild=self.guild), value='標準'))
+        self.assertEqual(choices, ['標準編成'])
+        event = await self.create(template='標準編成')
+        self.assertEqual(event.definition.formation, {10: 1})
+        listing, ctx = await self.command('f-templates')
+        await listing.callback(ctx)
+        self.assertIn('標準編成', ctx.respond.call_args.args[0])
+        self.assertIn('定員 4人', ctx.respond.call_args.args[0])
+
+    async def test_templates_are_guild_scoped_and_deleted_roles_block_creation(self):
+        from party_bot.services.formation_templates import FormationTemplate
+
+        await self.command('f-formation')
+        self.app.formation_templates.save(999, FormationTemplate('他サーバー', {10: 1}))
+        create, ctx = await self.command('f-formation')
+        await create.callback(ctx, title='不可', starts_at='2030-01-02 21:00', template='他サーバー')
+        self.assertEqual(self.app.states[123].events, [])
+        choices = next(option for option in create.options if option.name == 'template').autocomplete
+        self.assertEqual(await choices(SimpleNamespace(interaction=SimpleNamespace(guild=self.guild), value='')), [])
+        self.app.formation_templates.save(123, FormationTemplate('削除済み', {999: 1}))
+        await create.callback(ctx, title='不可', starts_at='2030-01-02 21:00', template='削除済み')
+        self.assertIn('ロールが見つかりません', ctx.respond.call_args.args[0])
+        self.assertEqual(self.app.states[123].events, [])
+
+    async def test_template_write_failure_preserves_existing_template(self):
+        from party_bot.services.formation_templates import FormationTemplate
+
+        save, ctx = await self.command('f-template-save')
+        await save.callback(ctx, name='標準')
+        before = self.app.formation_templates.path.read_bytes()
+        with patch('party_bot.services.formation_templates.Path.replace', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                self.app.formation_templates.save(123, FormationTemplate('標準', {10: 8}, 6))
+        self.assertEqual(self.app.formation_templates.get(123, '標準').formation, {10: 1})
+        self.assertEqual(self.app.formation_templates.path.read_bytes(), before)
+
+    async def test_template_commands_reject_non_operators_and_empty_names(self):
+        for command_name, args in [('f-template-save', {'name': '標準'}), ('f-templates', {}),
+                                   ('f-template-delete', {'name': '標準'})]:
+            command, ctx = await self.command(command_name)
+            ctx.author.guild_permissions.manage_guild = False
+            await command.callback(ctx, **args)
+            self.assertIn('管理権限', ctx.respond.call_args.args[0])
+        save, ctx = await self.command('f-template-save')
+        await save.callback(ctx, name=' ')
+        self.assertEqual(self.app.formation_templates.names(123), [])

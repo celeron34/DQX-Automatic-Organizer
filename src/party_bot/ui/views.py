@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime as dt, timedelta
+from datetime import datetime as dt
 from typing import Any, Awaitable, Callable
 
 import discord
@@ -232,8 +232,8 @@ class RecruitView(EventView):
         if not await self.interaction_check(interaction):
             return False
         event = self.context.event
-        if (event.parties is not None or not event.starts_at - timedelta(minutes=30)
-                <= now_jst() < event.starts_at - timedelta(minutes=10)):
+        if (event.parties is not None or not event.recruit_at
+                <= now_jst() < event.formation_at):
             await interaction.response.send_message('募集受付は終了しています', ephemeral=True)
             return False
         return True

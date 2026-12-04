@@ -25,7 +25,7 @@ class PartyFactory:
         return result
 
     def light(self, participants, offset, event):
-        groups = randomFormation({p: set(p.roles) for p in participants}, 4)
+        groups = randomFormation({p: set(p.roles) for p in participants}, event.definition.light_party_limit)
         return [LightParty(offset + index, list(members), context=self.party_context(event))
                 for index, members in enumerate(groups, 1)]
 
@@ -49,7 +49,7 @@ class PartyFactory:
 
     async def auto_join(self, user, event):
         parties = [p for p in event.parties if isinstance(p, LightParty)
-                   and p.membersNum() + len(p.joins) < 4]
+                   and p.membersNum() + len(p.joins) < p.limit]
         if not parties:
             return await self.create(user, event=event)
         party = min(parties, key=lambda p: p.membersNum() + len(p.joins))

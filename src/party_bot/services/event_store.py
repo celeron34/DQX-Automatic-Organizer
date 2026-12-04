@@ -41,7 +41,9 @@ def snapshot(event):
             parties.append(data)
     return {"id": event.event_id, "title": definition.title,
             "starts_at": event.starts_at.isoformat(),
-            "ends_at": definition.ends_at.isoformat() if definition.ends_at else None,
+            "recruit_before": definition.recruit_before, "remind_before": definition.remind_before,
+            "end_after": definition.end_after,
+            "light_party_limit": definition.light_party_limit,
             "channel_id": definition.channel_id, "recruitment_text": definition.recruitment_text,
             "formation": definition.formation, "force_id": definition.force_id, "scheduled": event.scheduled,
             "schedule_override": event.schedule_override,
@@ -57,9 +59,14 @@ def snapshot(event):
 
 
 def decode(data):
+    starts_at = datetime.fromisoformat(data["starts_at"])
+    end_after = data.get("end_after", 60)
+    if "end_after" not in data and data.get("ends_at"):
+        end_after = int((datetime.fromisoformat(data["ends_at"]) - starts_at).total_seconds() / 60)
     event = EventInstance(EventDefinition(
-        title=data["title"], starts_at=datetime.fromisoformat(data["starts_at"]),
-        ends_at=datetime.fromisoformat(data["ends_at"]) if data.get("ends_at") else None,
+        title=data["title"], starts_at=starts_at,
+        recruit_before=data.get("recruit_before", 30), remind_before=data.get("remind_before", 15), end_after=end_after,
+        light_party_limit=data.get("light_party_limit", 4),
         channel_id=data.get("channel_id"), recruitment_text=data.get("recruitment_text", ""),
         force_id=data.get("force_id"),
         formation={int(role): count for role, count in data["formation"].items()} if data.get("formation") is not None else None),

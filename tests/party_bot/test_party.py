@@ -33,6 +33,22 @@ def attach_messages(party, number=100):
 
 
 class PartyModelTests(unittest.IsolatedAsyncioTestCase):
+    async def test_custom_capacity_applies_to_guests_requests_and_alliances(self):
+        for limit in (2, 6):
+            with self.subTest(limit=limit):
+                event, _, context = fixture()
+                event.definition.light_party_limit = limit
+                first = attach_messages(LightParty(1, [Guest()] * (limit - 1), context=context), 101)
+                second = attach_messages(LightParty(2, [Guest()] * limit, context=context), 102)
+                event.parties = [first, second]
+                self.assertTrue(await first.joinMember(Guest()))
+                self.assertIs(first.alliance, second)
+                self.assertFalse(await first.joinMember(Guest()))
+                self.assertFalse(await first.joinRequest(member(100)))
+                self.assertEqual(first.membersNum(), limit)
+                with self.assertRaises(ValueError):
+                    LightParty(3, [Guest()] * (limit + 1), context=context)
+
     async def test_party_state_is_event_specific_and_defaults_do_not_share_members(self):
         first, _, context = fixture()
         second, _, other_context = fixture()

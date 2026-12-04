@@ -1,5 +1,6 @@
 """Route Discord reactions to their owning event, never a global party list."""
-from datetime import timedelta
+import logging
+import discord
 from party_bot.parties.models import LightParty
 from party_bot.services.defense_schedule import now_jst
 from party_bot.support_utils import recruitMessageReplace
@@ -40,6 +41,14 @@ async def handle_reaction(app, reaction, user, *, remove=False):
     event = find_event(guild, reaction.message)
     if event is None or not hasattr(user, 'roles'):
         return
+
+    async def remove_bot_reaction():
+        if getattr(reaction, 'me', False):
+            try:
+                await reaction.message.remove_reaction(reaction.emoji, app.client.user)
+            except discord.HTTPException:
+                logging.warning('Could not remove bot participation reaction', exc_info=True)
+
     async with event.mutation():
         if event.completed or event.failed_phase is not None:
             return
@@ -60,14 +69,17 @@ async def handle_reaction(app, reaction, user, *, remove=False):
                 return
             if reaction.message == event.recruiting_message:
                 if not any(p.isMember(user) for p in event.parties):
-                    await app.factories[guild.GUILD.id].auto_join(user, event)
+                    accepted = await app.factories[guild.GUILD.id].auto_join(user, event)
+                    if accepted is not False:
+                        await remove_bot_reaction()
             else:
                 party = search_party(reaction.message, event.parties)
                 if party:
-                    await party.joinRequest(user)
+                    if await party.joinRequest(user):
+                        await remove_bot_reaction()
             return
         now = now_jst()
-        if not event.starts_at - timedelta(minutes=30) <= now < event.starts_at - timedelta(minutes=10):
+        if not event.recruit_at <= now < event.formation_at:
             return
         if remove:
             if user not in event.recruiting_members:
@@ -80,6 +92,7 @@ async def handle_reaction(app, reaction, user, *, remove=False):
             if user in event.recruiting_members:
                 return
             event.recruiting_members.append(user)
+            await remove_bot_reaction()
         text = event.recruitment_template
         await reaction.message.edit(content=recruitMessageReplace(text, event.starts_at, len(event.recruiting_members)))
         await guild.RECRUIT_LOG_CH.send(f'{event.definition.title} {user.display_name}：' + ('辞退' if remove else '参加'))

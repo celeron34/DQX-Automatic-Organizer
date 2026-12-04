@@ -23,6 +23,7 @@ from .scheduler import EventScheduler
 from .services.defense_schedule import getTable, now_jst
 from .services.settings import load_selections, save_selections
 from .services.event_store import EventStore, decode, restore_runtime
+from .services.formation_templates import FormationTemplateStore
 from .support_utils import (getCompatibleConfigValue, getDirectoryItems,
                             getRecruitingMessageDirectory, recruitMessageReplace,
                             printTraceback, checkRoleRight)
@@ -38,6 +39,7 @@ class PartyApplication:
         self.data_dir = Path(data_dir)
         self.selections_path = Path(selections)
         self.event_store = EventStore(events or self.data_dir / "events.json")
+        self.formation_templates = FormationTemplateStore(self.data_dir / "formation_templates.json")
         self._restored_guilds = set()
         self.browser_path = browser_path
         self.driver_path = driver_path
@@ -190,7 +192,7 @@ class PartyApplication:
 
     def has_live_events(self):
         now = now_jst()
-        return any(not e.completed and (e.is_live or e.starts_at - timedelta(minutes=30) <= now < e.ends_at)
+        return any(not e.completed and (e.is_live or e.recruit_at <= now < e.ends_at)
                    for state in self.states.values() for e in state.events)
 
     async def reboot_when_idle(self):

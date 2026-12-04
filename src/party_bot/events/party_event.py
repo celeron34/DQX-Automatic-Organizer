@@ -97,7 +97,7 @@ async def _process_phase(runtime, event, phase, now):
         await event.recruiting_message.add_reaction(guild.RECRUITING_EMOJI)
     elif phase is EventPhase.REMINDER:
         if event.recruiting_message is not None:
-            await channel.send(f"{event.title} パーティ編成まで残り5分 {event.recruiting_message.jump_url}")
+            await channel.send(f"{event.title} 開始 {event.starts_at:%m/%d %H:%M} / 編成 {event.formation_at:%H:%M}（日本時間） {event.recruiting_message.jump_url}")
     elif phase is EventPhase.FORMATION:
         await _form_parties(runtime, event, now)
     elif phase is EventPhase.START:
@@ -148,7 +148,7 @@ async def _form_parties(runtime, event, now):
         name = "FullParty" if isinstance(party, runtime.speed_party_type) else "LiteParty"
         party.thread = await party.message.create_thread(name=f"{event.title} {name}:{party.number}", auto_archive_duration=60)
         if isinstance(party, runtime.light_party_type):
-            if party.membersNum() < 4:
+            if party.membersNum() < party.limit:
                 await party.message.add_reaction(guild.RECRUITING_EMOJI)
             party.threadControlMessage = await party.thread.send(view=runtime.party_view(event=event, duration=duration))
     for party in event.parties:

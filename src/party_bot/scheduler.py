@@ -48,7 +48,7 @@ class EventScheduler:
             return
         # Recruitment, a failed event awaiting cleanup, and imminent starts all
         # prevent restarting the single Bot while an event still needs it.
-        if any(not event.completed and (event.is_live or event.starts_at - timedelta(minutes=30) <= now < event.ends_at)
+        if any(not event.completed and (event.is_live or event.recruit_at <= now < event.ends_at)
                for event in self.guild.events):
             return
         self.guild.reboot_handled = True

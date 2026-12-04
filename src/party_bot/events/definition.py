@@ -58,7 +58,10 @@ class EventDefinition:
     recruitment_text: str = ""
     force_id: int | None = None
     channel_id: int | None = None
-    ends_at: datetime | None = None
+    recruit_before: int = 30
+    remind_before: int | None = None
+    end_after: int = 60
+    light_party_limit: int = 4
     formation: dict[int, int] | None = None
 
     @property
@@ -73,6 +76,10 @@ class EventDefinition:
         description: str | None = None,
         recruitment_text: str | None = None,
         force_id: int | None | object = ...,
+        recruit_before: int | None = None,
+        remind_before: int | None = None,
+        end_after: int | None = None,
+        light_party_limit: int | None = None,
     ) -> None:
         """Update only supplied settings so Discord controls can configure incrementally."""
         if title is not None:
@@ -85,6 +92,10 @@ class EventDefinition:
             self.recruitment_text = recruitment_text
         if force_id is not ...:
             self.force_id = force_id
+        for name, value in (("recruit_before", recruit_before), ("remind_before", remind_before),
+                            ("end_after", end_after), ("light_party_limit", light_party_limit)):
+            if value is not None:
+                setattr(self, name, None if name == "remind_before" and value == 0 else value)
 
 
 @dataclass
@@ -134,7 +145,20 @@ class EventInstance:
 
     @property
     def ends_at(self) -> datetime:
-        return self.definition.ends_at or self.starts_at + timedelta(hours=1)
+        return self.starts_at + timedelta(minutes=self.definition.end_after)
+
+    @property
+    def recruit_at(self) -> datetime:
+        return self.starts_at - timedelta(minutes=self.definition.recruit_before)
+
+    @property
+    def remind_at(self) -> datetime | None:
+        return (self.starts_at - timedelta(minutes=self.definition.remind_before)
+                if self.definition.remind_before is not None else None)
+
+    @property
+    def formation_at(self) -> datetime:
+        return self.starts_at - timedelta(minutes=10)
 
     def channel(self, guild):
         if self.definition.channel_id is None:
@@ -160,8 +184,9 @@ class EventInstance:
     def due_phases(self, now):
         if now >= self.ends_at:
             return [EventPhase.FINISH]
-        return [phase for phase in EventPhase if phase is not EventPhase.FINISH
-                and now >= self.starts_at + phase.offset]
+        times = {EventPhase.RECRUITING: self.recruit_at, EventPhase.REMINDER: self.remind_at,
+                 EventPhase.FORMATION: self.formation_at, EventPhase.START: self.starts_at}
+        return [phase for phase, at in times.items() if at is not None and now >= at]
 
     @asynccontextmanager
     async def mutation(self):

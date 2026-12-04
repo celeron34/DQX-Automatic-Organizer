@@ -1,5 +1,5 @@
 """Party and scheduling commands. Role management belongs to role_bot."""
-from datetime import datetime, timedelta
+from datetime import datetime
 from dataclasses import replace
 import csv
 import io
@@ -9,9 +9,21 @@ import discord
 from .events.definition import EventDefinition
 from .services.defense_schedule import now_jst
 from .services.settings import force_label
+from .services.formation_templates import FormationTemplate
 
 
 def register_slash_commands(client, app):
+    async def template_choices(ctx):
+        guild = ctx.interaction.guild
+        if guild is None or guild.id not in app.states:
+            return []
+        try:
+            query = (ctx.value or "").casefold()
+            return [name for name in app.formation_templates.names(guild.id) if query in name.casefold()][:25]
+        except (OSError, ValueError):
+            logging.exception('Could not read formation template choices')
+            return []
+
     def parse_time(value):
         try:
             return datetime.strptime(value, "%Y-%m-%d %H:%M")
@@ -19,12 +31,20 @@ def register_slash_commands(client, app):
             raise ValueError("日時は YYYY-MM-DD HH:MM 形式の日本時間で入力してください") from None
 
     def validate_event(state, definition, channel=None):
+        if type(definition.light_party_limit) is not int or not 1 <= definition.light_party_limit <= 99:
+            raise ValueError("小規模パーティの定員は1〜99人で指定してください")
         if not definition.title.strip() or len(definition.title) > 100:
             raise ValueError("イベント名は1〜100文字で入力してください")
         if definition.starts_at <= now_jst():
             raise ValueError("開催日時は現在より未来を指定してください（日本時間）")
-        if definition.ends_at is not None and definition.ends_at <= definition.starts_at:
-            raise ValueError("終了日時は開催日時より後を指定してください")
+        values = (definition.recruit_before, definition.end_after)
+        if any(type(value) is not int or not 1 <= value <= 525600 for value in values):
+            raise ValueError("相対時間は1〜525600の整数（分）で指定してください")
+        if definition.recruit_before <= 10:
+            raise ValueError("募集開始は編成（開始10分前）より前になるよう指定してください")
+        if definition.remind_before is not None and (type(definition.remind_before) is not int
+                or not definition.recruit_before >= definition.remind_before > 10):
+            raise ValueError("募集開始はリマインド以前、リマインドは編成（開始10分前）より前になるよう指定してください")
         if len(definition.recruitment_text) > 1500:
             raise ValueError("募集文は1500文字以内で入力してください")
         if channel is not None:
@@ -117,17 +137,28 @@ def register_slash_commands(client, app):
         starts_at: discord.Option(str, description="開催日時（日本時間）: YYYY-MM-DD HH:MM"),
         recruitment_text: discord.Option(str, description="募集文（省略するとBot設定の募集文）", max_length=1500) = "",
         channel: discord.TextChannel = None,
-        ends_at: discord.Option(str, description="終了日時（日本時間）: YYYY-MM-DD HH:MM、省略すると開始1時間後") = None,
+        recruit_before: discord.Option(int, description="開始何分前に募集するか（既定30）", min_value=11, max_value=525600) = 30,
+        remind_before: discord.Option(int, description="開始何分前にリマインドするか（省略または0で通知なし）", min_value=0, max_value=525600) = 0,
+        end_after: discord.Option(int, description="開始何分後に終了するか（既定60）", min_value=1, max_value=525600) = 60,
+        light_party_limit: discord.Option(int, description="小規模パーティ定員（省略するとテンプレートの定員、未選択なら4人）", min_value=1, max_value=99) = None,
+        template: discord.Option(str, description="登録済みの編成テンプレート", autocomplete=template_choices, max_length=60) = None,
     ):
         state = await state_for(ctx, operator=True)
         if state is None:
             return
         try:
+            selected = app.formation_templates.get(state.GUILD.id, template) if template is not None else None
+            formation = (dict(selected.formation) if selected else
+                         {role.id: info.count for role, info in state.ROLES.items()})
+            if any(state.GUILD.get_role(role_id) is None for role_id in formation):
+                raise ValueError("テンプレートの編成ロールが見つかりません。ロール設定を確認してテンプレートを更新してください")
+            limit = (light_party_limit if light_party_limit is not None else
+                     selected.light_party_limit if selected else 4)
             definition = EventDefinition(
                 title=title.strip(), starts_at=parse_time(starts_at),
                 recruitment_text=recruitment_text, channel_id=channel.id if channel else None,
-                ends_at=parse_time(ends_at) if ends_at else None,
-                formation={role.id: info.count for role, info in state.ROLES.items()})
+                recruit_before=recruit_before, remind_before=remind_before or None, end_after=end_after,
+                light_party_limit=limit, formation=formation)
             validate_event(state, definition, channel)
             event = app.create_event(state, definition)
         except ValueError as error:
@@ -137,9 +168,82 @@ def register_slash_commands(client, app):
             logging.exception('Could not save created event')
             await event_error(ctx, "イベントを保存できませんでした。保存先を確認してください")
             return
+        reminder = event.remind_at.strftime('%m/%d %H:%M') if event.remind_at else 'なし'
         await ctx.respond(f"`{event.event_id[:8]}` {event.title} を {event.starts_at:%Y-%m-%d %H:%M}（日本時間）に作成・保存しました。"
-                          "開始30分前から募集、10分前に編成します。募集開始時刻を過ぎている場合は次の定期処理で募集を開始します。",
+                          f"募集 {event.recruit_at:%m/%d %H:%M} / リマインド {reminder} / 終了 {event.ends_at:%m/%d %H:%M}。"
+                          "編成は開始10分前です。募集開始時刻を過ぎている場合は次の定期処理で募集を開始します。",
                           ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @client.slash_command(name="f-template-save", description="イベントの編成をテンプレートに保存（同名は更新）")
+    @discord.default_permissions(manage_guild=True)
+    async def save_template(ctx: discord.ApplicationContext,
+                            name: discord.Option(str, description="登録名（同名なら上書き）", min_length=1, max_length=60),
+                            event_id: discord.Option(str, description="元イベントID（省略するとBot設定の初期編成）") = None):
+        state = await state_for(ctx, operator=True)
+        if state is None:
+            return
+        try:
+            if event_id is not None:
+                event = find_event(state, event_id)
+                async with event.lock:
+                    async with event.interaction_lock:
+                        template = FormationTemplate(name, {role.id: info.count for role, info in event.roles(state).items()},
+                                                     event.definition.light_party_limit)
+                        app.formation_templates.save(state.GUILD.id, template)
+            else:
+                template = FormationTemplate(name, {role.id: info.count for role, info in state.ROLES.items()})
+                app.formation_templates.save(state.GUILD.id, template)
+            await ctx.respond(f"編成テンプレート「{name.strip()}」を保存しました。", ephemeral=True,
+                              allowed_mentions=discord.AllowedMentions.none())
+        except ValueError as error:
+            await event_error(ctx, error)
+        except OSError:
+            logging.exception('Could not save formation template')
+            await event_error(ctx, "テンプレートを保存できませんでした。既存の登録内容は変更していません")
+
+    @client.slash_command(name="f-templates", description="登録済み編成テンプレートの一覧")
+    @discord.default_permissions(manage_guild=True)
+    async def templates(ctx: discord.ApplicationContext, page: int = 1):
+        state = await state_for(ctx, operator=True)
+        if state is None:
+            return
+        try:
+            names = app.formation_templates.names(state.GUILD.id)
+            pages = max(1, (len(names) + 2) // 3)
+            if not 1 <= page <= pages:
+                raise ValueError(f"ページは1〜{pages}を指定してください")
+            lines = [f"編成テンプレート {page}/{pages}ページ"]
+            for name in names[(page - 1) * 3:page * 3]:
+                template = app.formation_templates.get(state.GUILD.id, name)
+                roles = []
+                for role_id, count in template.formation.items():
+                    role = state.GUILD.get_role(role_id)
+                    roles.append(f"{role.name if role else '削除済みロール'}×{count}")
+                lines.append(f"{name} / 小規模定員 {template.light_party_limit}人\n" + ", ".join(roles)[:300])
+            await ctx.respond("\n".join(lines) if names else "編成テンプレートはありません", ephemeral=True,
+                              allowed_mentions=discord.AllowedMentions.none())
+        except ValueError as error:
+            await event_error(ctx, error)
+        except OSError:
+            logging.exception('Could not read formation templates')
+            await event_error(ctx, "テンプレートを読み込めませんでした")
+
+    @client.slash_command(name="f-template-delete", description="編成テンプレートを削除（作成済みイベントは保持）")
+    @discord.default_permissions(manage_guild=True)
+    async def delete_template(ctx: discord.ApplicationContext,
+                              name: discord.Option(str, autocomplete=template_choices, max_length=60)):
+        state = await state_for(ctx, operator=True)
+        if state is None:
+            return
+        try:
+            app.formation_templates.delete(state.GUILD.id, name)
+            await ctx.respond(f"編成テンプレート「{name.strip()}」を削除しました。", ephemeral=True,
+                              allowed_mentions=discord.AllowedMentions.none())
+        except ValueError as error:
+            await event_error(ctx, error)
+        except OSError:
+            logging.exception('Could not delete formation template')
+            await event_error(ctx, "テンプレートを削除できませんでした。登録内容は変更していません")
 
     @client.slash_command(name="f-events", description="イベントのID・開催日時・投稿先・編成・状態を一覧表示")
     @discord.default_permissions(manage_guild=True)
@@ -149,7 +253,7 @@ def register_slash_commands(client, app):
             return
         items = sorted((event for event in state.events if event.persistent
                         and (include_finished or not event.completed)), key=lambda event: (event.starts_at, event.event_id))
-        page_size = 3
+        page_size = 2
         pages = max(1, (len(items) + page_size - 1) // page_size)
         if not 1 <= page <= pages:
             await event_error(ctx, f"ページは1〜{pages}を指定してください")
@@ -164,6 +268,11 @@ def register_slash_commands(client, app):
             kind = "自動" if event.scheduled else "手動"
             lines.append(f"`{event.event_id[:8]}` {event.title} [{kind}・{status}]\n"
                          f"{event.starts_at:%Y-%m-%d %H:%M} 〜 {event.ends_at:%Y-%m-%d %H:%M} / <#{channel_id}>")
+            reminder = (f"{event.remind_at:%m/%d %H:%M}（{event.definition.remind_before}分前）"
+                        if event.remind_at else "なし")
+            lines.append(f"募集 {event.recruit_at:%m/%d %H:%M}（{event.definition.recruit_before}分前） / "
+                         f"通知 {reminder} / 終了 {event.definition.end_after}分後")
+            lines.append(f"小規模パーティ定員: {event.definition.light_party_limit}人")
             try:
                 formation = event.roles(state)
                 lines.append("編成: " + ", ".join(f"{info.name}×{info.count}" for info in formation.values())[:250])
@@ -182,7 +291,10 @@ def register_slash_commands(client, app):
         starts_at: discord.Option(str, description="新しい開催日時（日本時間）: YYYY-MM-DD HH:MM") = None,
         recruitment_text: discord.Option(str, description="募集文（-で既定の募集文に戻す）", max_length=1500) = None,
         channel: discord.TextChannel = None,
-        ends_at: discord.Option(str, description="終了日時（日本時間）: YYYY-MM-DD HH:MM、-で開始1時間後") = None,
+        recruit_before: discord.Option(int, description="開始何分前に募集するか", min_value=11, max_value=525600) = None,
+        remind_before: discord.Option(int, description="開始何分前にリマインドするか（0で通知を解除）", min_value=0, max_value=525600) = None,
+        end_after: discord.Option(int, description="開始何分後に終了するか", min_value=1, max_value=525600) = None,
+        light_party_limit: discord.Option(int, description="小規模パーティ1組の定員（ゲストを含む）", min_value=1, max_value=99) = None,
     ):
         state = await state_for(ctx, operator=True)
         if state is None:
@@ -193,9 +305,9 @@ def register_slash_commands(client, app):
                 async with event.interaction_lock:
                     if (event.completed or event.processed_phases or event.recruiting_message
                             or event.parties is not None or event.failed_phase
-                            or now_jst() >= event.starts_at - timedelta(minutes=30)):
+                            or now_jst() >= event.recruit_at):
                         raise ValueError("編集できるのは募集開始前のイベントです。進行中イベントは /f-event-cancel で取り消せます")
-                    if all(value is None for value in (title, starts_at, recruitment_text, channel, ends_at)):
+                    if all(value is None for value in (title, starts_at, recruitment_text, channel, recruit_before, remind_before, end_after, light_party_limit)):
                         raise ValueError("変更する項目を指定してください")
                     definition = replace(event.definition)
                     if title is not None:
@@ -206,8 +318,10 @@ def register_slash_commands(client, app):
                         definition.recruitment_text = "" if recruitment_text == "-" else recruitment_text
                     if channel is not None:
                         definition.channel_id = channel.id
-                    if ends_at is not None:
-                        definition.ends_at = None if ends_at == "-" else parse_time(ends_at)
+                    for name, value in (("recruit_before", recruit_before), ("remind_before", remind_before),
+                                        ("end_after", end_after), ("light_party_limit", light_party_limit)):
+                        if value is not None:
+                            setattr(definition, name, None if name == "remind_before" and value == 0 else value)
                     validate_event(state, definition, channel)
                     original = event.definition
                     was_override = event.schedule_override
@@ -244,7 +358,7 @@ def register_slash_commands(client, app):
                 async with event.interaction_lock:
                     if (event.completed or event.processed_phases or event.recruiting_message
                             or event.parties is not None or event.failed_phase
-                            or now_jst() >= event.starts_at - timedelta(minutes=30)):
+                            or now_jst() >= event.recruit_at):
                         raise ValueError("編成を変更できるのは募集開始前のイベントです")
                     formation = {r.id: info.count for r, info in event.roles(state).items()}
                     if count:

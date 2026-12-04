@@ -66,7 +66,7 @@ class Guild:
                                             or event.schedule_override and event.definition.force_id in self.selected_force_ids)
                     or not event.completed and (event.is_live or not event.scheduled or (
                         event.definition.force_id in self.selected_force_ids
-                        and event.starts_at - timedelta(minutes=30) <= now < event.starts_at + timedelta(hours=1)))]
+                        and event.recruit_at <= now < event.ends_at))]
         retained_ids = {event.event_id for event in retained}
         retained.extend(event for event in selected.values() if event.event_id not in retained_ids)
         self.events[:] = sorted(retained, key=lambda event: (event.starts_at, event.event_id))

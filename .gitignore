@@ -4,6 +4,8 @@ role_token.json
 schedules.json
 events.json
 events.json.tmp
+formation_templates.json
+formation_templates.json.tmp
 *.egg-info/
 build/
 dist/
