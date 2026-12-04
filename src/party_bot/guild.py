@@ -19,6 +19,8 @@ class Guild:
         self.selected_force_ids: set[int | None] = set()
         self.events:list[EventInstance] = [] # 進行中または今後予定されているイベント
         self.reboot_handled = False
+        self.checkpoint = lambda: None
+        self.force_ids_from_config = False
 
         # リアクション
         self.RECRUITING_EMOJI:discord.Emoji = None # 参加リアクション
@@ -56,11 +58,16 @@ class Guild:
                 continue
             title = "全兵団" if force_id is None else f"兵団ID {force_id}"
             selected[key] = existing.get(key) or EventInstance(
-                EventDefinition(title=title, starts_at=entry.datetime, force_id=force_id), scheduled=True)
+                EventDefinition(title=title, starts_at=entry.datetime, force_id=force_id,
+                                formation={role.id: info.count for role, info in self.ROLES.items()} if self.ROLES else None),
+                scheduled=True, persistent=True, schedule_starts_at=entry.datetime, checkpoint=self.checkpoint)
         retained = [event for event in self.events
-                    if not event.completed and (event.is_live or not event.scheduled or (
+                    if event.persistent and (not event.scheduled or event.completed
+                                            or event.schedule_override and event.definition.force_id in self.selected_force_ids)
+                    or not event.completed and (event.is_live or not event.scheduled or (
                         event.definition.force_id in self.selected_force_ids
                         and event.starts_at - timedelta(minutes=30) <= now < event.starts_at + timedelta(hours=1)))]
         retained_ids = {event.event_id for event in retained}
         retained.extend(event for event in selected.values() if event.event_id not in retained_ids)
         self.events[:] = sorted(retained, key=lambda event: (event.starts_at, event.event_id))
+        self.checkpoint()

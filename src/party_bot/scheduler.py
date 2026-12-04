@@ -39,7 +39,7 @@ class EventScheduler:
             for result in results:
                 if isinstance(result, Exception):
                     self.runtime.print_traceback(result)
-            self.guild.events[:] = [event for event in self.guild.events if not event.completed]
+            self.guild.events[:] = [event for event in self.guild.events if not event.completed or event.persistent]
             await self._reboot_if_idle(now)
 
     async def _reboot_if_idle(self, now):
@@ -48,7 +48,7 @@ class EventScheduler:
             return
         # Recruitment, a failed event awaiting cleanup, and imminent starts all
         # prevent restarting the single Bot while an event still needs it.
-        if any(event.is_live or event.starts_at - timedelta(minutes=30) <= now < event.starts_at + timedelta(hours=1)
+        if any(not event.completed and (event.is_live or event.starts_at - timedelta(minutes=30) <= now < event.ends_at)
                for event in self.guild.events):
             return
         self.guild.reboot_handled = True

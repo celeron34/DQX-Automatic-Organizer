@@ -8,6 +8,7 @@ from enum import Enum
 from typing import Any
 import asyncio
 from uuid import uuid4
+from contextlib import asynccontextmanager
 
 
 class EventPhase(Enum):
@@ -56,6 +57,9 @@ class EventDefinition:
     description: str = ""
     recruitment_text: str = ""
     force_id: int | None = None
+    channel_id: int | None = None
+    ends_at: datetime | None = None
+    formation: dict[int, int] | None = None
 
     @property
     def is_configured(self) -> bool:
@@ -98,6 +102,13 @@ class EventInstance:
     completed: bool = False
     failed_phase: EventPhase | None = None
     error: str | None = None
+    persistent: bool = False
+    cancelled: bool = False
+    phase_in_progress: EventPhase | None = None
+    formation_message: Any = None
+    schedule_starts_at: datetime | None = None
+    schedule_override: bool = False
+    checkpoint: Any = field(default=lambda: None, repr=False, compare=False)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
     interaction_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
@@ -113,13 +124,52 @@ class EventInstance:
 
     @property
     def schedule_key(self) -> tuple[datetime, int | None]:
-        return self.starts_at, self.definition.force_id
+        return self.schedule_starts_at or self.starts_at, self.definition.force_id
 
     @property
     def starts_at(self) -> datetime:
         if self.definition.starts_at is None:
             raise ValueError("An event instance needs a start time")
         return self.definition.starts_at
+
+    @property
+    def ends_at(self) -> datetime:
+        return self.definition.ends_at or self.starts_at + timedelta(hours=1)
+
+    def channel(self, guild):
+        if self.definition.channel_id is None:
+            return getattr(self.recruiting_message, "channel", None) or guild.PARTY_CH
+        channel = guild.GUILD.get_channel(self.definition.channel_id)
+        if channel is None:
+            raise ValueError("イベントの投稿先チャンネルが見つかりません")
+        return channel
+
+    def roles(self, guild):
+        if self.definition.formation is None:
+            return guild.ROLES
+        from ..parties.models import RoleInfo
+        roles = {}
+        for role_id, count in self.definition.formation.items():
+            role = guild.GUILD.get_role(role_id)
+            if role is None:
+                raise ValueError(f"イベントの編成ロール {role_id} が見つかりません")
+            original = guild.ROLES.get(role)
+            roles[role] = RoleInfo(original.emoji if original else "", role.name, count)
+        return roles
+
+    def due_phases(self, now):
+        if now >= self.ends_at:
+            return [EventPhase.FINISH]
+        return [phase for phase in EventPhase if phase is not EventPhase.FINISH
+                and now >= self.starts_at + phase.offset]
+
+    @asynccontextmanager
+    async def mutation(self):
+        async with self.interaction_lock:
+            try:
+                yield
+            finally:
+                self.checkpoint()
 
     def claim_phase(self, phase: EventPhase) -> bool:
         """Ensure a phase is processed at most once by the minute loop."""

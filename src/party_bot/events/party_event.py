@@ -48,19 +48,23 @@ async def advance_event(runtime, event: EventInstance, now=None):
     async with event.lock:
         if event.completed:
             return
-        for phase in EventPhase.due(now, event.starts_at):
+        for phase in event.due_phases(now):
             if phase in event.processed_phases:
                 continue
             # A partially sent phase must be inspected before retrying. Expired
             # failed events can still finish and release their runtime state.
             if event.failed_phase is not None and phase is not EventPhase.FINISH:
                 return
+            event.phase_in_progress = phase
+            event.checkpoint()
             try:
                 async with event.interaction_lock:
                     await _process_phase(runtime, event, phase, now)
             except Exception as error:
                 event.failed_phase = phase
                 event.error = f"{type(error).__name__}: {error}"
+                event.phase_in_progress = None
+                event.checkpoint()
                 runtime.print_traceback(error)
                 channel = runtime.get_guild().DEV_CH
                 if channel is not None:
@@ -70,12 +74,15 @@ async def advance_event(runtime, event: EventInstance, now=None):
                         pass
                 return
             event.processed_phases.add(phase)
+            event.phase_in_progress = None
+            event.checkpoint()
 
 
 async def _process_phase(runtime, event, phase, now):
     guild = runtime.get_guild()
+    channel = event.channel(guild) if phase in (EventPhase.RECRUITING, EventPhase.REMINDER) else None
     if phase is EventPhase.RECRUITING:
-        items = runtime.get_directory_items(guild.recruitingMessageDirectory)
+        items = [] if event.definition.recruitment_text else runtime.get_directory_items(guild.recruitingMessageDirectory)
         template = event.definition.recruitment_text
         if not template:
             template = items[-1].text if items else "{hour}時の参加者を募集します。参加者: {count}人"
@@ -83,14 +90,14 @@ async def _process_phase(runtime, event, phase, now):
         # configuration refreshes and other concurrently recruiting events.
         event.recruitment_template = f"## {event.title}\n{template}"
         for item in items[:-1]:
-            await guild.PARTY_CH.send(runtime.recruit_message_replace(item.text, event.starts_at), files=item.imgs)
-        event.recruiting_message = await guild.PARTY_CH.send(
+            await channel.send(runtime.recruit_message_replace(item.text, event.starts_at), files=item.imgs)
+        event.recruiting_message = await channel.send(
             content=runtime.recruit_message_replace(event.recruitment_template, event.starts_at),
             files=items[-1].imgs if items else [])
         await event.recruiting_message.add_reaction(guild.RECRUITING_EMOJI)
     elif phase is EventPhase.REMINDER:
         if event.recruiting_message is not None:
-            await guild.PARTY_CH.send(f"{event.title} パーティ編成まで残り5分 {event.recruiting_message.jump_url}")
+            await channel.send(f"{event.title} パーティ編成まで残り5分 {event.recruiting_message.jump_url}")
     elif phase is EventPhase.FORMATION:
         await _form_parties(runtime, event, now)
     elif phase is EventPhase.START:
@@ -103,10 +110,11 @@ async def _process_phase(runtime, event, phase, now):
 
 async def _form_parties(runtime, event, now):
     guild = runtime.get_guild()
+    channel = event.channel(guild)
     if event.recruiting_message is None:
         raise RuntimeError("Recruitment message is missing")
     await guild.GUILD.chunk()
-    event.recruiting_message = await guild.PARTY_CH.fetch_message(event.recruiting_message.id)
+    event.recruiting_message = await channel.fetch_message(event.recruiting_message.id)
     users = {user.id: user for user in event.recruiting_members}
     for reaction in event.recruiting_message.reactions:
         if reaction.emoji != guild.RECRUITING_EMOJI:
@@ -121,7 +129,7 @@ async def _form_parties(runtime, event, now):
             user = guild.GUILD.get_member(user.id)
         if user is None or guild.MEMBER_ROLE not in user.roles:
             continue
-        roles = set(user.roles) & set(guild.ROLES)
+        roles = set(user.roles) & set(event.roles(guild))
         if roles:
             participants.append(runtime.participant_type(user, roles))
     priority_roles = {guild.PRIORITY_ROLE, guild.STATIC_PRIORITY_ROLE} - {None}
@@ -130,12 +138,12 @@ async def _form_parties(runtime, event, now):
     event.parties = list(runtime.create_speed_parties(participants, event))
     light_participants = [p for p in participants if guild.LITE_PARTY_ROLE in p.user.roles]
     event.parties.extend(runtime.create_light_parties(light_participants, len(event.parties), event))
-    duration = max(0, (event.starts_at + timedelta(hours=1) - now).total_seconds())
-    await guild.PARTY_CH.send(
+    duration = max(0, (event.ends_at - now).total_seconds())
+    event.formation_message = await channel.send(
         f"## {event.starts_at:%H:%M} {event.title} のパーティ編成が完了しました\n参加者は ___**サーバー3**___ へ\n原則、一番上がリーダーです",
         view=runtime.formation_top_view(event=event, duration=duration))
     for party in event.parties:
-        party.message = await guild.PARTY_CH.send(party.getPartyMessage(guild.ROLES))
+        party.message = await channel.send(party.getPartyMessage(event.roles(guild)))
     for party in event.parties:
         name = "FullParty" if isinstance(party, runtime.speed_party_type) else "LiteParty"
         party.thread = await party.message.create_thread(name=f"{event.title} {name}:{party.number}", auto_archive_duration=60)

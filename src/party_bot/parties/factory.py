@@ -11,7 +11,7 @@ class PartyFactory:
 
     def speed(self, participants, event):
         roles = {p: set(p.roles) for p in participants}
-        formation = {role: info.count for role, info in self.guild.ROLES.items()}
+        formation = {role: info.count for role, info in event.roles(self.guild).items()}
         formed = speedFormation(roles, formation)
         assigned = {p for party in formed for members in party.values() for p in members}
         participants[:] = [p for p in participants if p not in assigned]
@@ -30,20 +30,19 @@ class PartyFactory:
                 for index, members in enumerate(groups, 1)]
 
     async def create(self, user, free=False, event=None):
-        from datetime import timedelta
         from party_bot.ui.views import PartyView
         from party_bot.services.defense_schedule import now_jst
 
         if event is None or event.parties is None or event.completed:
             raise ValueError("編成済みの進行中イベントを指定してください")
         number = max((p.number for p in event.parties), default=0) + 1
-        member = Participant(user, set(user.roles) & self.guild.ROLES.keys())
+        member = Participant(user, set(user.roles) & event.roles(self.guild).keys())
         party = LightParty(number, [member], free=free, context=self.party_context(event))
-        party.message = await self.guild.PARTY_CH.send(party.getPartyMessage(self.guild.ROLES))
+        party.message = await event.channel(self.guild).send(party.getPartyMessage(event.roles(self.guild)))
         party.thread = await party.message.create_thread(name=f'{event.definition.title} Party:{number}', auto_archive_duration=60)
         party.threadControlMessage = await party.thread.send(view=PartyView(
             context=self.view_context(event),
-            duration=max(1, (event.starts_at + timedelta(hours=1) - now_jst()).total_seconds())))
+            duration=max(1, (event.ends_at - now_jst()).total_seconds())))
         await party.message.add_reaction(self.guild.RECRUITING_EMOJI)
         event.parties.append(party)
         return party

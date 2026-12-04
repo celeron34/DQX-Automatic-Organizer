@@ -23,6 +23,10 @@ class PartyContext:
     def event(self):
         return self.get_event()
 
+    @property
+    def roles(self):
+        return self.event.roles(self.guild)
+
 
 @dataclass
 class RoleInfo:
@@ -86,7 +90,7 @@ class LightParty(Party):
         await party.sendAllianceInfo()
         for allied in (self, party):
             if allied.message:
-                await allied.message.edit(content=allied.getPartyMessage(self.context.guild.ROLES))
+                await allied.message.edit(content=allied.getPartyMessage(self.context.roles))
         return True
 
     async def leaveAllianceParty(self):
@@ -99,7 +103,7 @@ class LightParty(Party):
             if party.thread:
                 await party.thread.send(f'@everyone\n## パーティ:{previous.number} の同盟を解除')
             if party.message:
-                await party.message.edit(content=party.getPartyMessage(self.context.guild.ROLES))
+                await party.message.edit(content=party.getPartyMessage(self.context.roles))
         # Only consider parties owned by this event.
         await partner.allianceCheck(self.context.event.parties or [])
 
@@ -130,7 +134,7 @@ class LightParty(Party):
             msg += f'同盟 -> [パーティ{self.alliance.number}]({self.alliance.message.jump_url})'
         for player in self.members:
             msg += f'\n\\| {player.mention}'
-            msg += ''.join(str(guildRolesEmoji[role].emoji) for role in player.roles if role in guildRolesEmoji)
+            msg += ''.join(str(guildRolesEmoji[role].emoji or guildRolesEmoji[role].name) for role in player.roles if role in guildRolesEmoji)
         return msg
 
     async def joinRequest(self, member):
@@ -141,7 +145,7 @@ class LightParty(Party):
         if member in self.joins.values():
             return False
         if self.isEmpty():
-            roles = set(member.roles) & set(self.context.guild.ROLES)
+            roles = set(member.roles) & set(self.context.roles)
             return await self.joinMember(Participant(member, roles))
         request = await self.thread.send(
             f'@everyone {member.display_name} から加入申請',
@@ -182,14 +186,14 @@ class LightParty(Party):
         if self.thread is not None:
             if isinstance(participant, Participant):
                 await self.thread.add_user(participant.user)
-            await self.thread.send(f'{participant.display_name} が加入\n{self.getPartyMessage(self.context.guild.ROLES)}')
+            await self.thread.send(f'{participant.display_name} が加入\n{self.getPartyMessage(self.context.roles)}')
         await self.allianceCheck(self.context.event.parties or [])
         if self.membersNum() == self.limit:
             await self.removeJoinRequest(self)
             if self.message:
                 await self.message.clear_reaction(self.context.guild.RECRUITING_EMOJI)
         if self.message:
-            await self.message.edit(content=self.getPartyMessage(self.context.guild.ROLES))
+            await self.message.edit(content=self.getPartyMessage(self.context.roles))
         return True
 
     async def removeMember(self, member):
@@ -199,11 +203,11 @@ class LightParty(Party):
             return False
         self.members.remove(participant)
         if self.thread:
-            await self.thread.send(f'{participant.display_name} が離脱\n{self.getPartyMessage(self.context.guild.ROLES)}')
+            await self.thread.send(f'{participant.display_name} が離脱\n{self.getPartyMessage(self.context.roles)}')
         if self.alliance and self.membersNum() < self.limit:
             await self.leaveAllianceParty()
         if self.message:
-            await self.message.edit(content=self.getPartyMessage(self.context.guild.ROLES))
+            await self.message.edit(content=self.getPartyMessage(self.context.roles))
             await self.message.add_reaction(self.context.guild.RECRUITING_EMOJI)
         return True
 
@@ -234,10 +238,10 @@ class SpeedParty(Party):
             if index == 4:
                 msg += '\n-# = = = = = = = = = = = = = ='
             for member in members:
-                role_emoji = str(guildRolesEmoji[role].emoji) if role in guildRolesEmoji else ''
+                role_emoji = str(guildRolesEmoji[role].emoji or guildRolesEmoji[role].name) if role in guildRolesEmoji else ''
                 msg += f'\n{role_emoji} \\| {member.mention if member else "募集中"}'
                 if member:
-                    msg += ''.join(str(guildRolesEmoji[r].emoji) for r in member.roles if r in guildRolesEmoji)
+                    msg += ''.join(str(guildRolesEmoji[r].emoji or guildRolesEmoji[r].name) for r in member.roles if r in guildRolesEmoji)
         return msg
 
     def noneCount(self):

@@ -13,7 +13,7 @@ from party_bot.services.defense_schedule import now_jst
 from party_bot.services.defense_schedule import DefenseScheduleEntry
 from party_bot.services.settings import load_selections
 from party_bot.ui.reactions import handle_reaction
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 
 class ApplicationTests(unittest.IsolatedAsyncioTestCase):
@@ -28,7 +28,9 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
             'raidRoles': {'healer': {'role': 10, 'emoji': 10, 'count': 1}},
             'roles': {'member': 20, 'priority': 30, 'staticPriority': 40, 'master': 50, 'liteParty': 60}
         }]), encoding='utf-8')
-        self.roles = {key: object() for key in (10, 20, 30, 40, 50, 60)}
+        self.roles = {key: Mock(id=key, name=f'role{key}') for key in (10, 20, 30, 40, 50, 60)}
+        for role in self.roles.values():
+            role.name = f'role{role.id}'
         self.guild = SimpleNamespace(id=123, get_role=lambda key: self.roles.get(key))
         self.client = SimpleNamespace(get_guild=lambda key: self.guild, get_channel=Mock(),
                                       get_emoji=lambda key: f'emoji{key}', user=object())
@@ -149,7 +151,81 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         names = {command.name for command in bot.pending_application_commands}
         self.assertTrue({'f-force', 'f-forces', 'f-formation', 'f-fetch'} <= names)
         self.assertNotIn('role-settings', names)
+        command = next(c for c in bot.pending_application_commands if c.name == 'f-formation')
+        self.assertEqual([(option.name, option.required) for option in command.options],
+                         [('title', True), ('starts_at', True), ('recruitment_text', False),
+                          ('channel', False), ('ends_at', False)])
         await bot.close()
+
+    async def formation_command(self, *, operator=True):
+        await self.app.fetch()
+        bot = create_bot()
+        self.addAsyncCleanup(bot.close)
+        from party_bot.commands import register_slash_commands
+        # Bind the real commands to the configured, isolated application.
+        bot.pending_application_commands.clear()
+        register_slash_commands(bot, self.app)
+        command = next(c for c in bot.pending_application_commands if c.name == 'f-formation')
+        ctx = SimpleNamespace(guild=self.guild, author=SimpleNamespace(
+            guild_permissions=SimpleNamespace(manage_guild=operator)), respond=AsyncMock(), defer=AsyncMock())
+        return command, ctx
+
+    async def test_formation_creates_named_event_at_requested_time_and_survives_refresh(self):
+        command, ctx = await self.formation_command()
+        with patch('party_bot.commands.now_jst', return_value=datetime(2030, 1, 1, 12)):
+            await command.callback(ctx, title=' 防衛軍周回 ', starts_at='2030-01-02 21:00')
+        state = self.app.states[123]
+        event, = state.events
+        self.assertEqual(event.title, '防衛軍周回')
+        self.assertEqual(event.starts_at, datetime(2030, 1, 2, 21))
+        self.assertIsNone(event.definition.force_id)
+        self.assertFalse(event.scheduled)
+        self.assertEqual(state.selected_force_ids, set())
+        state.sync_schedule([], now=datetime(2030, 1, 1, 12))
+        self.assertEqual(state.events, [event])
+        self.assertIn('2030-01-02 21:00', ctx.respond.call_args.args[0])
+        self.assertTrue(ctx.respond.call_args.kwargs['ephemeral'])
+
+    async def test_formation_can_start_recruiting_immediately(self):
+        from party_bot.events.party_event import advance_event
+
+        command, ctx = await self.formation_command()
+        now = datetime(2030, 1, 1, 20, 40)
+        with patch('party_bot.commands.now_jst', return_value=now):
+            await command.callback(ctx, title='周回募集', starts_at='2030-01-01 21:00')
+        state = self.app.states[123]
+        event, = state.events
+        self.assertIsNone(event.definition.force_id)
+        message = SimpleNamespace(id=321, channel=SimpleNamespace(id=1), add_reaction=AsyncMock())
+        state.PARTY_CH = SimpleNamespace(send=AsyncMock(return_value=message))
+        await advance_event(self.app.schedulers[123].runtime, event, now)
+        self.assertIsNone(event.error)
+        self.assertIn('周回募集', state.PARTY_CH.send.call_args.kwargs['content'])
+        message.add_reaction.assert_awaited_once_with(state.RECRUITING_EMOJI)
+
+    async def test_formation_rejects_invalid_settings_without_creating_events(self):
+        command, ctx = await self.formation_command()
+        cases = [
+            (' ', '2030-01-02 21:00'),
+            ('周回', 'tomorrow'),
+            ('周回', '2030-02-30 21:00'),
+            ('周回', '2030-01-01 11:59'),
+            ('周回', '2030-01-01 12:00'),
+        ]
+        for title, starts_at in cases:
+            with self.subTest(title=title, starts_at=starts_at):
+                ctx.respond.reset_mock()
+                with patch('party_bot.commands.now_jst', return_value=datetime(2030, 1, 1, 12)):
+                    await command.callback(ctx, title=title, starts_at=starts_at)
+                self.assertEqual(self.app.states[123].events, [])
+                ctx.respond.assert_awaited_once()
+                self.assertTrue(ctx.respond.call_args.kwargs['ephemeral'])
+
+    async def test_formation_rejects_non_operator(self):
+        command, ctx = await self.formation_command(operator=False)
+        await command.callback(ctx, title='周回', starts_at='2030-01-02 21:00')
+        self.assertEqual(self.app.states[123].events, [])
+        ctx.respond.assert_awaited_once()
 
     async def test_force_command_persists_selection_and_preserves_live_events(self):
         from party_bot.commands import register_slash_commands

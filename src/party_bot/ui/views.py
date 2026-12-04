@@ -33,6 +33,10 @@ class ViewContext:
     def event(self):
         return self.get_event()
 
+    @property
+    def roles(self):
+        return self.event.roles(self.guild)
+
 
 class EventView(discord.ui.View):
     """Controls belong to a single event and share its mutation lock."""
@@ -85,14 +89,14 @@ class ApproveView(EventView):
         return self.context.search_party(interaction.channel, self.context.event.parties or [])
 
     async def on_timeout(self):
-        if self.context.event is not None and self.message:
-            async with self.context.event.interaction_lock:
+        if self.context.event is not None and not self.context.event.completed and self.message:
+            async with self.context.event.mutation():
                 party = self.context.search_party(self.message.channel, self.context.event.parties or [])
                 member = party.joins.pop(self.message, None) if party else None
                 if member is not None:
                     if party.message:
                         await party.message.remove_reaction(self.context.guild.RECRUITING_EMOJI, member)
-                    await self.context.guild.PARTY_CH.send(
+                    await self.context.event.channel(self.context.guild).send(
                         f'{member.mention} パーティ{party.number}の参加申請がタイムアウト', delete_after=30)
         await super().on_timeout()
 
@@ -100,7 +104,7 @@ class ApproveView(EventView):
     async def approve(self, button, interaction):
         if not await self.ensure_active(interaction):
             return
-        async with self.context.event.interaction_lock:
+        async with self.context.event.mutation():
             party = await self.owned_party(interaction)
             if party is None:
                 return
@@ -123,7 +127,7 @@ class ApproveView(EventView):
                     await previous.removeMember(member)
                     break
             await party.removeJoinRequest(member)
-            roles = set(member.roles) & set(self.context.guild.ROLES)
+            roles = set(member.roles) & set(self.context.roles)
             await party.joinMember(self.context.make_participant(member, roles))
             self.disable_all_items()
             self.stop()
@@ -153,7 +157,7 @@ class PartyView(EventView):
     async def leaveParty(self, button, interaction):
         if not await self.ensure_active(interaction):
             return
-        async with self.context.event.interaction_lock:
+        async with self.context.event.mutation():
             party = await self.owned_party(interaction)
             if party is None:
                 return
@@ -171,7 +175,7 @@ class PartyView(EventView):
     async def addGuest(self, button, interaction):
         if not await self.ensure_active(interaction):
             return
-        async with self.context.event.interaction_lock:
+        async with self.context.event.mutation():
             party = await self.owned_party(interaction)
             if party is None:
                 return
@@ -185,7 +189,7 @@ class PartyView(EventView):
     async def removeGuest(self, button, interaction):
         if not await self.ensure_active(interaction):
             return
-        async with self.context.event.interaction_lock:
+        async with self.context.event.mutation():
             party = await self.owned_party(interaction)
             if party is None:
                 return
@@ -198,10 +202,10 @@ class FormationTopView(EventView):
     async def newPartyButton(self, button, interaction):
         if not await self.ensure_active(interaction):
             return
-        async with self.context.event.interaction_lock:
+        async with self.context.event.mutation():
             if not await self.interaction_check(interaction):
                 return
-            if not (set(interaction.user.roles) & set(self.context.guild.ROLES)):
+            if not (set(interaction.user.roles) & set(self.context.roles)):
                 await interaction.response.send_message('ロールが設定されていません', ephemeral=True)
                 return
             if self.context.event.parties is None:
@@ -238,10 +242,10 @@ class RecruitView(EventView):
     async def joinRecruit(self, button, interaction):
         if not await self.ensure_active(interaction):
             return
-        async with self.context.event.interaction_lock:
+        async with self.context.event.mutation():
             if not await self.recruitment_open(interaction):
                 return
-            if not set(interaction.user.roles) & set(self.context.guild.ROLES):
+            if not set(interaction.user.roles) & set(self.context.roles):
                 await interaction.response.send_message('ロールが設定されていません', ephemeral=True)
                 return
             members = self.context.event.recruiting_members
@@ -256,7 +260,7 @@ class RecruitView(EventView):
     async def leaveRecruit(self, button, interaction):
         if not await self.ensure_active(interaction):
             return
-        async with self.context.event.interaction_lock:
+        async with self.context.event.mutation():
             if not await self.recruitment_open(interaction):
                 return
             members = self.context.event.recruiting_members

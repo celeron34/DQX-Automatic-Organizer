@@ -2,6 +2,8 @@ config.json
 token.json
 role_token.json
 schedules.json
+events.json
+events.json.tmp
 *.egg-info/
 build/
 dist/

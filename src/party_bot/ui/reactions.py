@@ -40,7 +40,7 @@ async def handle_reaction(app, reaction, user, *, remove=False):
     event = find_event(guild, reaction.message)
     if event is None or not hasattr(user, 'roles'):
         return
-    async with event.interaction_lock:
+    async with event.mutation():
         if event.completed or event.failed_phase is not None:
             return
         if event.parties is not None:
@@ -52,7 +52,7 @@ async def handle_reaction(app, reaction, user, *, remove=False):
                             del party.joins[message]
                             await message.edit(content=f'{user.display_name} が参加取り下げ', view=DummyApproveView())
                 return
-            if guild.MEMBER_ROLE not in user.roles or not (set(user.roles) & guild.ROLES.keys()):
+            if guild.MEMBER_ROLE not in user.roles or not (set(user.roles) & event.roles(guild).keys()):
                 await reaction.message.remove_reaction(reaction.emoji, user)
                 return
             if any(p.isMember(user) for p in event.parties if not isinstance(p, LightParty)):
@@ -74,7 +74,7 @@ async def handle_reaction(app, reaction, user, *, remove=False):
                 return
             event.recruiting_members.remove(user)
         else:
-            if guild.MEMBER_ROLE not in user.roles or not (set(user.roles) & guild.ROLES.keys()):
+            if guild.MEMBER_ROLE not in user.roles or not (set(user.roles) & event.roles(guild).keys()):
                 await reaction.message.remove_reaction(reaction.emoji, user)
                 return
             if user in event.recruiting_members:

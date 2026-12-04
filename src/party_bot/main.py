@@ -15,12 +15,14 @@ from discord.ext import tasks
 
 from .commands import register_slash_commands
 from .events.party_event import EventRuntime
+from .events.definition import EventPhase
 from .guild import Guild
 from .parties.factory import PartyFactory
 from .parties.models import PartyContext, RoleInfo, Participant, Guest, LightParty, SpeedParty
 from .scheduler import EventScheduler
 from .services.defense_schedule import getTable, now_jst
 from .services.settings import load_selections, save_selections
+from .services.event_store import EventStore, decode, restore_runtime
 from .support_utils import (getCompatibleConfigValue, getDirectoryItems,
                             getRecruitingMessageDirectory, recruitMessageReplace,
                             printTraceback, checkRoleRight)
@@ -30,11 +32,13 @@ from .ui.views import ViewContext, ApproveView, DummyApproveView, PartyView, For
 
 class PartyApplication:
     def __init__(self, client, *, config="IDs.json", data_dir=".", selections="schedules.json",
-                 browser_path=None, driver_path=None, cli_args=()):
+                 browser_path=None, driver_path=None, cli_args=(), events=None):
         self.client = client
         self.config = Path(config)
         self.data_dir = Path(data_dir)
         self.selections_path = Path(selections)
+        self.event_store = EventStore(events or self.data_dir / "events.json")
+        self._restored_guilds = set()
         self.browser_path = browser_path
         self.driver_path = driver_path
         self.cli_args = list(cli_args)
@@ -65,6 +69,7 @@ class PartyApplication:
     async def fetch(self):
         configs = json.loads(self.config.read_text(encoding="utf-8"))
         selections = load_selections(self.selections_path)
+        saved_events = self.event_store.load()
         for info in configs:
             guild_id = info["guildID"]
             if self.client.get_guild(guild_id) is None:
@@ -73,6 +78,12 @@ class PartyApplication:
             if state is None:
                 state = self.states[guild_id] = Guild(guild_id, self.client)
                 state.selected_force_ids = selections.get(guild_id, set())
+            state.force_ids_from_config = "force_ids" in info
+            if state.force_ids_from_config:
+                force_ids = info["force_ids"]
+                if not isinstance(force_ids, list) or any(type(value) is not int or value < 0 for value in force_ids):
+                    raise ValueError("force_ids は0以上の兵団IDの配列で指定してください")
+                state.selected_force_ids = {None if value == 0 else value for value in force_ids}
             # Update configuration in place: live events and their contexts survive.
             state.GUILD = self.client.get_guild(guild_id)
             for attr, key in (("PARTY_CH", "party"), ("PARTY_LOG", "party-log"),
@@ -112,6 +123,38 @@ class PartyApplication:
                     participant_type=Participant, speed_party_type=SpeedParty, light_party_type=LightParty,
                     log_directory=self.data_dir / "reactionLog")
                 self.schedulers[guild_id] = EventScheduler(state, self.get_schedule, runtime)
+            if guild_id not in self._restored_guilds:
+                for data in saved_events.get(str(guild_id), []):
+                    event = decode(data)
+                    state.events.append(event)
+                    if event.ends_at <= now_jst():
+                        event.completed = True
+                    elif not event.completed:
+                        try:
+                            await restore_runtime(self, state, event, data)
+                        except Exception as error:
+                            event.failed_phase = event.failed_phase or EventPhase.RECRUITING
+                            event.error = f"復元に失敗しました: {type(error).__name__}: {error}"
+                            event.recovery_snapshot = data
+                            logging.exception('Could not restore event %s', event.event_id)
+                    event.checkpoint = self.save_events
+                self._restored_guilds.add(guild_id)
+            state.checkpoint = self.save_events
+            self.schedulers[guild_id].last_refresh = None
+
+    def save_events(self):
+        self.event_store.save(self.states)
+
+    def create_event(self, state, definition):
+        event = state.add_event(definition)
+        event.persistent = True
+        event.checkpoint = self.save_events
+        try:
+            self.save_events()
+        except Exception:
+            state.events.remove(event)
+            raise
+        return event
 
     async def on_ready(self):
         async with self._ready_lock:
@@ -147,7 +190,7 @@ class PartyApplication:
 
     def has_live_events(self):
         now = now_jst()
-        return any(not e.completed and (e.is_live or e.starts_at - timedelta(minutes=30) <= now < e.starts_at + timedelta(hours=1))
+        return any(not e.completed and (e.is_live or e.starts_at - timedelta(minutes=30) <= now < e.ends_at)
                    for state in self.states.values() for e in state.events)
 
     async def reboot_when_idle(self):
@@ -201,6 +244,7 @@ def main(argv=None):
     parser.add_argument("--token-file", default="token.json")
     parser.add_argument("--data-dir", default=".")
     parser.add_argument("--selections", default="schedules.json")
+    parser.add_argument("--events", help="イベントの保存先（既定: --data-dir 内の events.json）")
     args = parser.parse_args(argv)
     options = vars(args).copy()
     token_file = Path(options.pop("token_file"))
