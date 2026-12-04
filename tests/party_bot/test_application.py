@@ -80,6 +80,16 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('{hour}', state.PARTY_CH.send.call_args.kwargs['content'])
                 message.add_reaction.assert_awaited_once_with(state.RECRUITING_EMOJI)
 
+    async def test_new_guild_schedules_nothing_until_forces_are_selected(self):
+        await self.app.fetch()
+        state = self.app.states[123]
+        now = now_jst()
+        starts_at = now + timedelta(hours=2)
+        state.sync_schedule([DefenseScheduleEntry(starts_at, 19, True),
+                             DefenseScheduleEntry(starts_at, 2, False)], now=now)
+        self.assertEqual(state.selected_force_ids, set())
+        self.assertEqual(state.events, [])
+
     async def test_fetch_keeps_live_event_and_context(self):
         await self.app.fetch()
         state = self.app.states[123]
@@ -98,6 +108,8 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.app.states[123].selected_force_ids = {None, 2, 23}
         self.app.save_selections()
         self.assertEqual(load_selections(self.app.selections_path), {123: {None, 2, 23}})
+        self.app = PartyApplication(self.client, config=self.config, data_dir=self.directory,
+                                    selections=self.app.selections_path)
         await self.app.fetch()
         self.assertEqual(self.app.states[123].selected_force_ids, {None, 2, 23})
 
@@ -175,7 +187,7 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         ctx = SimpleNamespace(guild=self.guild, author=SimpleNamespace(
             guild_permissions=SimpleNamespace(manage_guild=False)), respond=AsyncMock())
         await command.callback(ctx, force_id=2)
-        self.assertEqual(self.app.states[123].selected_force_ids, {None})
+        self.assertEqual(self.app.states[123].selected_force_ids, set())
         ctx.respond.assert_awaited_once()
         self.assertFalse(self.app.selections_path.exists())
         await bot.close()

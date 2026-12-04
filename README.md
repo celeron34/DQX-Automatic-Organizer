@@ -97,7 +97,7 @@ python -m party_bot "C:/path/to/chrome.exe" "C:/path/to/chromedriver.exe"
 - `/f-forces`：兵団ID・次回開催時刻・自動募集の選択状態を表示。
 - `/f-force force_id:2 enabled:true`：その兵団の自動募集を追加。
 - `/f-force force_id:2 enabled:false`：今後の自動募集を解除。進行中イベントは保持。
-- `force_id:0` は全兵団です。初期状態は全兵団だけを選択しています。
+- `force_id:0` は全兵団です。初期状態はすべて無効です。自動募集する兵団を明示的に追加してください。
 - 複数の兵団を追加できます。通常兵団はその兵団の通常開催枠、全兵団は全兵団枠を対象にします。
 - `/f-timetable`：時刻表を再取得し、予定を更新。
 - `/f-formation force_id:2`：指定兵団の動作テストを31分後に追加。

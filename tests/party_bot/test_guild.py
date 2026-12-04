@@ -30,6 +30,7 @@ class GuildStateTests(unittest.TestCase):
         self.assertEqual(len({event.event_id for event in self.guild.events}), 2)
 
     def test_refresh_preserves_live_and_manual_events_and_reuses_future_slot(self):
+        self.guild.selected_force_ids = {None}
         starts_at = self.now + timedelta(hours=1)
         entry = DefenseScheduleEntry(starts_at, 19, True)
         self.guild.sync_schedule([entry], self.now)
@@ -43,12 +44,14 @@ class GuildStateTests(unittest.TestCase):
         self.assertCountEqual(self.guild.events, [original, manual])
 
     def test_filters_past_slots_and_unselected_forces(self):
+        self.guild.selected_force_ids = {None}
         entries = [DefenseScheduleEntry(self.now + timedelta(minutes=30), 19, True),
                    DefenseScheduleEntry(self.now + timedelta(hours=1), 2, False)]
         self.guild.sync_schedule(entries, self.now)
         self.assertEqual(self.guild.events, [])
 
     def test_refresh_at_recruitment_boundary_does_not_drop_scheduled_instance(self):
+        self.guild.selected_force_ids = {None}
         entry = DefenseScheduleEntry(self.now + timedelta(hours=1), 19, True)
         self.guild.sync_schedule([entry], self.now)
         original = self.guild.events[0]

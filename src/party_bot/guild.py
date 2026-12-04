@@ -16,7 +16,7 @@ class Guild:
         self.RECRUIT_LOG_CH:discord.TextChannel = None # 募集ログチャンネル
         self.recruitingMessageDirectory = f"guilds/{guild}/recruitingMessage"
 
-        self.selected_force_ids: set[int | None] = {None}
+        self.selected_force_ids: set[int | None] = set()
         self.events:list[EventInstance] = [] # 進行中または今後予定されているイベント
         self.reboot_handled = False
 

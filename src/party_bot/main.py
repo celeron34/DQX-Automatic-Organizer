@@ -72,7 +72,7 @@ class PartyApplication:
             state = self.states.get(guild_id)
             if state is None:
                 state = self.states[guild_id] = Guild(guild_id, self.client)
-                state.selected_force_ids = selections.get(guild_id, {None})
+                state.selected_force_ids = selections.get(guild_id, set())
             # Update configuration in place: live events and their contexts survive.
             state.GUILD = self.client.get_guild(guild_id)
             for attr, key in (("PARTY_CH", "party"), ("PARTY_LOG", "party-log"),
