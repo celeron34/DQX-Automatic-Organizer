@@ -9,6 +9,7 @@ import csv
 import discord
 
 from .definition import EventInstance, EventPhase
+from ..support_utils import party_thread_name
 
 
 def now_jst():
@@ -116,12 +117,6 @@ async def _form_parties(runtime, event, now):
     await guild.GUILD.chunk()
     event.recruiting_message = await channel.fetch_message(event.recruiting_message.id)
     users = {user.id: user for user in event.recruiting_members}
-    for reaction in event.recruiting_message.reactions:
-        if reaction.emoji != guild.RECRUITING_EMOJI:
-            continue
-        async for user in reaction.users():
-            if user != runtime.client.user:
-                users[user.id] = user
     participants = []
     for user in users.values():
         # Reaction users outside the cache may be Users rather than Members.
@@ -146,7 +141,7 @@ async def _form_parties(runtime, event, now):
         party.message = await channel.send(party.getPartyMessage(event.roles(guild)))
     for party in event.parties:
         name = "FullParty" if isinstance(party, runtime.speed_party_type) else "LiteParty"
-        party.thread = await party.message.create_thread(name=f"{event.title} {name}:{party.number}", auto_archive_duration=60)
+        party.thread = await party.message.create_thread(name=party_thread_name(event.title, name, party.number), auto_archive_duration=60)
         if isinstance(party, runtime.light_party_type):
             if party.membersNum() < party.limit:
                 await party.message.add_reaction(guild.RECRUITING_EMOJI)

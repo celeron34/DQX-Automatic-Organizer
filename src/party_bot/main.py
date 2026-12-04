@@ -15,7 +15,7 @@ from discord.ext import tasks
 
 from .commands import register_slash_commands
 from .events.party_event import EventRuntime
-from .events.definition import EventPhase
+from .events.definition import EventPhase, EventDefinition
 from .guild import Guild
 from .parties.factory import PartyFactory
 from .parties.models import PartyContext, RoleInfo, Participant, Guest, LightParty, SpeedParty
@@ -24,10 +24,11 @@ from .services.defense_schedule import getTable, now_jst
 from .services.settings import load_selections, save_selections
 from .services.event_store import EventStore, decode, restore_runtime
 from .services.formation_templates import FormationTemplateStore
+from .services.auto_schedule import AutoScheduleSettings, AutoScheduleStore
 from .support_utils import (getCompatibleConfigValue, getDirectoryItems,
                             getRecruitingMessageDirectory, recruitMessageReplace,
                             printTraceback, checkRoleRight)
-from .ui.reactions import handle_reaction, search_party
+from .ui.reactions import handle_reaction, handle_raw_reaction, search_party
 from .ui.views import ViewContext, ApproveView, DummyApproveView, PartyView, FormationTopView, RebootView
 
 
@@ -40,6 +41,7 @@ class PartyApplication:
         self.selections_path = Path(selections)
         self.event_store = EventStore(events or self.data_dir / "events.json")
         self.formation_templates = FormationTemplateStore(self.data_dir / "formation_templates.json")
+        self.auto_schedule_store = AutoScheduleStore(self.data_dir / "auto_schedules.json")
         self._restored_guilds = set()
         self.browser_path = browser_path
         self.driver_path = driver_path
@@ -143,6 +145,45 @@ class PartyApplication:
                 self._restored_guilds.add(guild_id)
             state.checkpoint = self.save_events
             self.schedulers[guild_id].last_refresh = None
+            settings = self.auto_schedule_store.get(guild_id)
+            if settings is not None:
+                try:
+                    self.configure_auto(state, settings, persist=False)
+                except ValueError as error:
+                    state.auto_settings = settings
+                    state.selected_force_ids = set()
+                    state.auto_error = str(error)
+                    logging.exception('Invalid automatic schedule settings in guild %s', guild_id)
+            else:
+                state.auto_settings = AutoScheduleSettings(force_ids=sorted(0 if v is None else v for v in state.selected_force_ids))
+
+    def configure_auto(self, state, settings, *, persist=True):
+        settings.validate()
+        template = self.formation_templates.get(state.GUILD.id, settings.template) if settings.template else None
+        formation = dict(template.formation) if template else {role.id: info.count for role, info in state.ROLES.items()}
+        if any(state.GUILD.get_role(role_id) is None for role_id in formation):
+            raise ValueError("テンプレートに削除済みロールがあります")
+        definition = EventDefinition(formation=formation, recruit_before=settings.recruit_before,
+                                     remind_before=settings.remind_before or None, end_after=settings.end_after,
+                                     light_party_limit=settings.light_party_limit or (template.light_party_limit if template else 4))
+        if persist:
+            self.auto_schedule_store.save(state.GUILD.id, settings)
+        state.auto_settings = settings
+        state.auto_error = None
+        state.auto_definition = definition
+        state.force_ids_from_config = True
+        state.selected_force_ids = {None if v == 0 else v for v in settings.force_ids} if settings.enabled else set()
+        self.schedulers[state.GUILD.id].refresh_interval = timedelta(hours=settings.refresh_hours)
+        self.schedulers[state.GUILD.id].last_refresh = None
+        now = now_jst()
+        retained = [event for event in state.events if not event.scheduled or event.completed or event.is_live
+                    or now >= event.recruit_at or event.definition.force_id in state.selected_force_ids]
+        if len(retained) != len(state.events):
+            state.events[:] = retained
+            try:
+                self.save_events()
+            except OSError:
+                logging.exception('Automatic settings saved, but event history could not be updated')
 
     def save_events(self):
         self.event_store.save(self.states)
@@ -224,15 +265,30 @@ class PartyApplication:
     async def on_reaction_remove(self, reaction, user):
         await handle_reaction(self, reaction, user, remove=True)
 
+    async def on_raw_reaction_add(self, payload):
+        await handle_raw_reaction(self, payload)
+
+    async def on_raw_reaction_remove(self, payload):
+        await handle_raw_reaction(self, payload, remove=True)
+
+
+class PartyBot(discord.Bot):
+    async def close(self):
+        app = getattr(self, 'application', None)
+        if app is not None:
+            app.loop.cancel()
+            await asyncio.gather(*(scheduler.close() for scheduler in app.schedulers.values()))
+        await super().close()
+
 
 def create_bot(**options):
     intents = discord.Intents.default()
     intents.members = True
     intents.message_content = True
-    client = discord.Bot(intents=intents)
+    client = PartyBot(intents=intents)
     app = PartyApplication(client, **options)
     client.application = app
-    for handler in (app.on_ready, app.on_reaction_add, app.on_reaction_remove):
+    for handler in (app.on_ready, app.on_raw_reaction_add, app.on_raw_reaction_remove):
         client.event(handler)
     register_slash_commands(client, app)
     return client

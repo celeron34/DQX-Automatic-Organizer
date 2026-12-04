@@ -9,6 +9,11 @@ from sys import exc_info
 from os.path import isdir, join
 
 
+def party_thread_name(title, kind, number):
+    suffix = f" {kind}:{number}"
+    return title[:max(0, 100 - len(suffix))] + suffix
+
+
 def markdownEsc(line:str):
     replaceChars = {'_', '*', '>', '-', '~', '[', ']', '(', ')', '@', '#', '`'}
     line = line.replace('\\', '\\\\')

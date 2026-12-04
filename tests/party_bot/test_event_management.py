@@ -37,7 +37,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         bot = discord.Bot()
         self.addAsyncCleanup(bot.close)
         register_slash_commands(bot, self.app)
-        ctx = SimpleNamespace(guild=self.guild, author=SimpleNamespace(
+        ctx = SimpleNamespace(guild=self.guild, author=SimpleNamespace(id=777,
             guild_permissions=SimpleNamespace(manage_guild=True)), respond=AsyncMock(), defer=AsyncMock())
         return next(c for c in bot.pending_application_commands if c.name == name), ctx
 
@@ -94,7 +94,8 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         event = await self.create()
         edit, ctx = await self.command('f-event-edit')
         await edit.callback(ctx, event_id=event.event_id[:8])
-        self.assertIn('変更する項目', ctx.respond.call_args.args[0])
+        self.assertIn('イベント設定', ctx.respond.call_args.args[0])
+        self.assertIn('view', ctx.respond.call_args.kwargs)
         event.processed_phases.add(EventPhase.RECRUITING)
         await edit.callback(ctx, event_id=event.event_id[:8], title='不可')
         self.assertEqual(event.title, '周回')

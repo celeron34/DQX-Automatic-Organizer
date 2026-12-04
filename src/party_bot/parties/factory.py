@@ -1,6 +1,7 @@
 """Convert the generic formation results to Discord party models."""
 from .formation import speedFormation, randomFormation
 from .models import Participant, LightParty, SpeedParty
+from ..support_utils import party_thread_name
 
 
 class PartyFactory:
@@ -39,7 +40,7 @@ class PartyFactory:
         member = Participant(user, set(user.roles) & event.roles(self.guild).keys())
         party = LightParty(number, [member], free=free, context=self.party_context(event))
         party.message = await event.channel(self.guild).send(party.getPartyMessage(event.roles(self.guild)))
-        party.thread = await party.message.create_thread(name=f'{event.definition.title} Party:{number}', auto_archive_duration=60)
+        party.thread = await party.message.create_thread(name=party_thread_name(event.title, 'Party', number), auto_archive_duration=60)
         party.threadControlMessage = await party.thread.send(view=PartyView(
             context=self.view_context(event),
             duration=max(1, (event.ends_at - now_jst()).total_seconds())))

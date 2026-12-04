@@ -100,6 +100,7 @@ def getTable(browser_path:str=None, driver_path:str=None) -> list[DefenseSchedul
         b = webdriver.Chrome(options=options)
 
     try:
+        b.set_page_load_timeout(30)
         b.get('https://hiroba.dqx.jp/sc/tokoyami/')
 
         force_ids = get_force_ids(b)

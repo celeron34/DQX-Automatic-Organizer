@@ -16,6 +16,22 @@ class EventScheduler:
         self.last_error = None
         self._refresh_lock = asyncio.Lock()
         self._tick_lock = asyncio.Lock()
+        self._refresh_task = None
+
+    async def _background_refresh(self):
+        try:
+            await self.refresh()
+        except Exception as error:
+            self.last_error = f"{type(error).__name__}: {error}"
+            self.runtime.print_traceback(error)
+
+    async def close(self):
+        if self._refresh_task is not None and not self._refresh_task.done():
+            self._refresh_task.cancel()
+            try:
+                await self._refresh_task
+            except asyncio.CancelledError:
+                pass
 
     async def refresh(self, now=None):
         now = now or now_jst()
@@ -30,11 +46,8 @@ class EventScheduler:
         now = now or now_jst()
         async with self._tick_lock:
             if self.last_refresh is None or now - self.last_refresh >= self.refresh_interval:
-                try:
-                    await self.refresh(now)
-                except Exception as error:
-                    self.last_error = f"{type(error).__name__}: {error}"
-                    self.runtime.print_traceback(error)
+                if self._refresh_task is None or self._refresh_task.done():
+                    self._refresh_task = asyncio.create_task(self._background_refresh())
             results = await run_scheduled_event(self.runtime, now=now)
             for result in results:
                 if isinstance(result, Exception):

@@ -1,6 +1,7 @@
 """Route Discord reactions to their owning event, never a global party list."""
 import logging
 import discord
+from types import SimpleNamespace
 from party_bot.parties.models import LightParty
 from party_bot.services.defense_schedule import now_jst
 from party_bot.support_utils import recruitMessageReplace
@@ -32,7 +33,33 @@ def find_event(guild, message):
     return None
 
 
-async def handle_reaction(app, reaction, user, *, remove=False):
+async def handle_raw_reaction(app, payload, *, remove=False):
+    received_at = now_jst()
+    state = app.states.get(payload.guild_id)
+    if state is None or payload.user_id == app.client.user.id or payload.emoji != state.RECRUITING_EMOJI:
+        return
+    message = next((message for event in state.events if not event.completed
+                    for message in [event.recruiting_message,
+                                    *(party.message for party in event.parties or []),
+                                    *(getattr(party, 'threadControlMessage', None) for party in event.parties or [])]
+                    if message is not None and message.id == payload.message_id
+                    and message.channel.id == payload.channel_id), None)
+    if message is None:
+        return
+    user = getattr(payload, 'member', None) or state.GUILD.get_member(payload.user_id)
+    if user is None:
+        try:
+            user = await state.GUILD.fetch_member(payload.user_id)
+        except discord.NotFound:
+            return
+    # Stored Message objects need not share the gateway cache's reaction state.
+    # Removing our own reaction is idempotent; never infer it from stale .me.
+    reaction = SimpleNamespace(message=message, emoji=payload.emoji, me=not remove)
+    await handle_reaction(app, reaction, user, remove=remove, received_at=received_at)
+
+
+async def handle_reaction(app, reaction, user, *, remove=False, received_at=None):
+    received_at = received_at or now_jst()
     if user == app.client.user or not getattr(reaction.message, 'guild', None):
         return
     guild = app.states.get(reaction.message.guild.id)
@@ -50,7 +77,7 @@ async def handle_reaction(app, reaction, user, *, remove=False):
                 logging.warning('Could not remove bot participation reaction', exc_info=True)
 
     async with event.mutation():
-        if event.completed or event.failed_phase is not None:
+        if event.completed or event.failed_phase is not None or received_at >= event.ends_at:
             return
         if event.parties is not None:
             if remove:
@@ -78,7 +105,7 @@ async def handle_reaction(app, reaction, user, *, remove=False):
                     if await party.joinRequest(user):
                         await remove_bot_reaction()
             return
-        now = now_jst()
+        now = received_at
         if not event.recruit_at <= now < event.formation_at:
             return
         if remove:

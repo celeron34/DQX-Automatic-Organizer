@@ -10,6 +10,7 @@ from .events.definition import EventDefinition
 from .services.defense_schedule import now_jst
 from .services.settings import force_label
 from .services.formation_templates import FormationTemplate
+from .ui.setup import EventSetupView, AutoSetupView
 
 
 def register_slash_commands(client, app):
@@ -31,6 +32,11 @@ def register_slash_commands(client, app):
             raise ValueError("日時は YYYY-MM-DD HH:MM 形式の日本時間で入力してください") from None
 
     def validate_event(state, definition, channel=None):
+        if not definition.is_configured:
+            raise ValueError("基本設定からイベント名と開始日時を入力してください")
+        if definition.formation is not None and (not definition.formation or
+                any(state.GUILD.get_role(role_id) is None for role_id in definition.formation)):
+            raise ValueError("編成ロールが見つかりません。編成を確認してください")
         if type(definition.light_party_limit) is not int or not 1 <= definition.light_party_limit <= 99:
             raise ValueError("小規模パーティの定員は1〜99人で指定してください")
         if not definition.title.strip() or len(definition.title) > 100:
@@ -78,6 +84,47 @@ def register_slash_commands(client, app):
             await ctx.respond(str(error), ephemeral=True)
             return None
 
+    @client.slash_command(name="f-auto-schedule", description="自動スケジュールを設定（引数なしで対話画面）")
+    @discord.default_permissions(manage_guild=True)
+    async def auto_schedule(
+        ctx: discord.ApplicationContext, enabled: bool = None,
+        force_ids: discord.Option(str, description="兵団IDをカンマ区切り（0は全兵団、空欄で対象なし）") = None,
+        refresh_hours: discord.Option(int, description="取得間隔（時間）", min_value=1, max_value=24) = None,
+        template: discord.Option(str, description="編成テンプレート（-でBot設定に戻す）", autocomplete=template_choices) = None,
+        recruit_before: discord.Option(int, min_value=11, max_value=525600) = None,
+        remind_before: discord.Option(int, description="開始何分前に通知（0でなし）", min_value=0, max_value=525600) = None,
+        end_after: discord.Option(int, min_value=1, max_value=525600) = None,
+        light_party_limit: discord.Option(int, description="小規模定員（0でテンプレート・既定値）", min_value=0, max_value=99) = None,
+    ):
+        state = await state_for(ctx, operator=True)
+        if state is None:
+            return
+        settings = replace(state.auto_settings, force_ids=list(state.auto_settings.force_ids))
+        if not state.force_ids_from_config:
+            settings.force_ids = sorted(0 if value is None else value for value in state.selected_force_ids)
+        if all(v is None for v in (enabled, force_ids, refresh_hours, template, recruit_before, remind_before, end_after, light_party_limit)):
+            view = AutoSetupView(state, ctx.author.id, settings, lambda value: app.configure_auto(state, value))
+            await ctx.respond(view.render(), view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            return
+        try:
+            if force_ids is not None:
+                settings.force_ids = sorted({int(v.strip()) for v in force_ids.replace('，', ',').split(',') if v.strip()})
+            for name, value in (("enabled", enabled), ("refresh_hours", refresh_hours), ("recruit_before", recruit_before),
+                                ("remind_before", remind_before), ("end_after", end_after)):
+                if value is not None:
+                    setattr(settings, name, value)
+            if template is not None:
+                settings.template = None if template == '-' else template
+            if light_party_limit is not None:
+                settings.light_party_limit = light_party_limit or None
+            app.configure_auto(state, settings)
+            await ctx.respond(AutoSetupView(state, ctx.author.id, settings, None).render().replace('（保存するまで反映されません）', '（保存済み）'),
+                              ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except ValueError as error:
+            await event_error(ctx, error)
+        except OSError:
+            logging.exception('Could not save automatic schedule settings')
+            await event_error(ctx, "自動スケジュール設定の保存に失敗しました。保存先を確認してください")
     @client.slash_command(name="f-forces", description="兵団ID・開催予定・自動募集の選択状態を表示")
     async def forces(ctx: discord.ApplicationContext):
         state = await state_for(ctx)
@@ -90,7 +137,7 @@ def register_slash_commands(client, app):
             force_id = None if entry.is_all_forces else entry.force_id
             if entry.datetime > now_jst():
                 upcoming.setdefault(force_id, entry.datetime)
-        hint = "IDs.json の force_ids で対象を設定します。" if state.force_ids_from_config else "/f-force で自動募集の対象を追加・解除できます。"
+        hint = "/f-auto-schedule で自動募集の対象を設定できます。"
         lines = ["0 = 全兵団。" + hint]
         for force_id, starts_at in upcoming.items():
             selected = "選択中" if force_id in state.selected_force_ids else "未選択"
@@ -104,7 +151,7 @@ def register_slash_commands(client, app):
         if state is None:
             return
         if state.force_ids_from_config:
-            await event_error(ctx, "兵団IDはIDs.jsonの force_ids で指定されています。設定を編集して /f-fetch で再読み込みしてください")
+            await event_error(ctx, "兵団IDは force_ids で管理されています。/f-auto-schedule で変更してください（IDs.json の初期値は /f-fetch で再読み込み）")
             return
         if force_id < 0:
             await ctx.respond("兵団IDは0以上で指定してください", ephemeral=True)
@@ -133,8 +180,8 @@ def register_slash_commands(client, app):
     @discord.default_permissions(manage_guild=True)
     async def formation(
         ctx: discord.ApplicationContext,
-        title: discord.Option(str, description="イベント名", min_length=1, max_length=100),
-        starts_at: discord.Option(str, description="開催日時（日本時間）: YYYY-MM-DD HH:MM"),
+        title: discord.Option(str, description="イベント名（省略で対話画面）", min_length=1, max_length=100) = None,
+        starts_at: discord.Option(str, description="開催日時（日本時間）: YYYY-MM-DD HH:MM") = None,
         recruitment_text: discord.Option(str, description="募集文（省略するとBot設定の募集文）", max_length=1500) = "",
         channel: discord.TextChannel = None,
         recruit_before: discord.Option(int, description="開始何分前に募集するか（既定30）", min_value=11, max_value=525600) = 30,
@@ -155,10 +202,20 @@ def register_slash_commands(client, app):
             limit = (light_party_limit if light_party_limit is not None else
                      selected.light_party_limit if selected else 4)
             definition = EventDefinition(
-                title=title.strip(), starts_at=parse_time(starts_at),
+                title=(title or '').strip(), starts_at=parse_time(starts_at) if starts_at is not None else None,
                 recruitment_text=recruitment_text, channel_id=channel.id if channel else None,
                 recruit_before=recruit_before, remind_before=remind_before or None, end_after=end_after,
                 light_party_limit=limit, formation=formation)
+            if title is None or starts_at is None:
+                async def save(draft):
+                    selected_channel = state.GUILD.get_channel(draft.channel_id) if draft.channel_id else None
+                    if draft.channel_id and selected_channel is None:
+                        raise ValueError('投稿先が見つかりません')
+                    validate_event(state, draft, selected_channel)
+                    return app.create_event(state, replace(draft, formation=dict(draft.formation)))
+                view = EventSetupView(app, state, ctx.author.id, definition, validate_event, save)
+                await ctx.respond(view.render(), view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                return
             validate_event(state, definition, channel)
             event = app.create_event(state, definition)
         except ValueError as error:
@@ -236,6 +293,8 @@ def register_slash_commands(client, app):
         if state is None:
             return
         try:
+            if state.auto_settings and state.auto_settings.template == name.strip():
+                raise ValueError('自動スケジュールで使用中です。/f-auto-schedule でテンプレートの指定を解除してください')
             app.formation_templates.delete(state.GUILD.id, name)
             await ctx.respond(f"編成テンプレート「{name.strip()}」を削除しました。", ephemeral=True,
                               allowed_mentions=discord.AllowedMentions.none())
@@ -301,6 +360,30 @@ def register_slash_commands(client, app):
             return
         try:
             event = find_event(state, event_id)
+            if all(value is None for value in (title, starts_at, recruitment_text, channel, recruit_before, remind_before, end_after, light_party_limit)):
+                async def save(draft):
+                    async with event.lock:
+                        async with event.interaction_lock:
+                            if (event.completed or event.processed_phases or event.recruiting_message
+                                    or event.parties is not None or event.failed_phase or now_jst() >= event.recruit_at):
+                                raise ValueError('編集できるのは募集開始前のイベントです')
+                            selected_channel = state.GUILD.get_channel(draft.channel_id) if draft.channel_id else None
+                            if draft.channel_id and selected_channel is None:
+                                raise ValueError('投稿先が見つかりません')
+                            validate_event(state, draft, selected_channel)
+                            original, override = event.definition, event.schedule_override
+                            event.definition = replace(draft, formation=dict(draft.formation))
+                            event.schedule_override = event.scheduled or override
+                            try:
+                                app.save_events()
+                            except Exception:
+                                event.definition, event.schedule_override = original, override
+                                raise
+                    return event
+                draft = replace(event.definition, formation={r.id: info.count for r, info in event.roles(state).items()})
+                view = EventSetupView(app, state, ctx.author.id, draft, validate_event, save)
+                await ctx.respond(view.render(), view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                return
             async with event.lock:
                 async with event.interaction_lock:
                     if (event.completed or event.processed_phases or event.recruiting_message

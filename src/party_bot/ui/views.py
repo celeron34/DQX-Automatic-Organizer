@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime as dt
 from typing import Any, Awaitable, Callable
+from time import monotonic
 
 import discord
 
@@ -43,9 +44,26 @@ class EventView(discord.ui.View):
 
     def __init__(self, *items, duration=None, timeout=None, disable_on_timeout=True, context):
         self.context = context
+        if duration is not None and context.event is not None:
+            duration = min(duration, max(0, (context.event.ends_at - now_jst()).total_seconds()))
         self.duration = duration
+        self.deadline = monotonic() + duration if duration is not None else None
         super().__init__(*items, timeout=duration if duration is not None else timeout,
                          disable_on_timeout=False if duration is not None else disable_on_timeout)
+
+    async def _scheduled_task(self, item, interaction):
+        if self.deadline is not None:
+            remaining = self.deadline - monotonic()
+            if remaining <= 0:
+                await interaction.response.send_message('この操作の受付期限は終了しています', ephemeral=True)
+                return
+            self.timeout = remaining
+        await super()._scheduled_task(item, interaction)
+
+    def _start_listening_from_store(self, store):
+        if self.deadline is not None:
+            self.timeout = max(0.001, self.deadline - monotonic())
+        super()._start_listening_from_store(store)
 
     async def on_timeout(self):
         self.disable_all_items()
@@ -58,6 +76,9 @@ class EventView(discord.ui.View):
                 and getattr(event, 'failed_phase', None) is None)
 
     async def ensure_active(self, interaction):
+        if self.deadline is not None and monotonic() >= self.deadline:
+            await interaction.response.send_message('この操作の受付期限は終了しています', ephemeral=True)
+            return False
         if not self.active():
             await interaction.response.send_message('このイベントは終了または停止しています', ephemeral=True)
             return False

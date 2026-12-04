@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import discord
+from dataclasses import replace
 
 from party_bot.parties.models import RoleInfo
 from party_bot.events.definition import EventDefinition, EventInstance
@@ -21,6 +22,8 @@ class Guild:
         self.reboot_handled = False
         self.checkpoint = lambda: None
         self.force_ids_from_config = False
+        self.auto_settings = None
+        self.auto_definition = None
 
         # リアクション
         self.RECRUITING_EMOJI:discord.Emoji = None # 参加リアクション
@@ -54,12 +57,16 @@ class Guild:
             if force_id not in self.selected_force_ids or entry.datetime + timedelta(hours=1) <= now:
                 continue
             key = (entry.datetime, force_id)
-            if entry.datetime <= now + timedelta(minutes=30) and key not in existing:
+            recruit_before = self.auto_definition.recruit_before if self.auto_definition else 30
+            if entry.datetime <= now + timedelta(minutes=recruit_before) and key not in existing:
                 continue
             title = "全兵団" if force_id is None else f"兵団ID {force_id}"
+            formation = (dict(self.auto_definition.formation) if self.auto_definition and self.auto_definition.formation is not None else
+                         {role.id: info.count for role, info in self.ROLES.items()} if self.ROLES else None)
+            definition = replace(self.auto_definition or EventDefinition(), title=title, starts_at=entry.datetime,
+                                 force_id=force_id, formation=formation)
             selected[key] = existing.get(key) or EventInstance(
-                EventDefinition(title=title, starts_at=entry.datetime, force_id=force_id,
-                                formation={role.id: info.count for role, info in self.ROLES.items()} if self.ROLES else None),
+                definition,
                 scheduled=True, persistent=True, schedule_starts_at=entry.datetime, checkpoint=self.checkpoint)
         retained = [event for event in self.events
                     if event.persistent and (not event.scheduled or event.completed
