@@ -35,6 +35,51 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.app = PartyApplication(self.client, config=self.config, data_dir=self.directory,
                                     selections=self.directory / 'schedules.json')
 
+    async def test_fetch_prefers_canonical_config_keys(self):
+        configs = json.loads(self.config.read_text(encoding='utf-8'))
+        configs[0]['channels']['recruit-log'] = 44
+        configs[0]['emojis'].update(recruiting=11, liteparty=33)
+        self.config.write_text(json.dumps(configs), encoding='utf-8')
+        self.client.get_channel = lambda key: f'channel{key}'
+        await self.app.fetch()
+        state = self.app.states[123]
+        self.assertEqual(state.RECRUIT_LOG_CH, 'channel44')
+        self.assertEqual(state.RECRUITING_EMOJI, 'emoji11')
+        self.assertEqual(state.LIGHTPARTY_EMOJI, 'emoji33')
+        del configs[0]['channels']['recluit-log']
+        del configs[0]['emojis']['recluting']
+        del configs[0]['emojis']['lightparty']
+        self.config.write_text(json.dumps(configs), encoding='utf-8')
+        await self.app.fetch()
+        self.assertEqual(state.RECRUIT_LOG_CH, 'channel44')
+        self.assertEqual(state.RECRUITING_EMOJI, 'emoji11')
+        self.assertEqual(state.LIGHTPARTY_EMOJI, 'emoji33')
+
+    async def test_recruitment_reads_data_dir_with_legacy_fallback_and_canonical_precedence(self):
+        from party_bot.events.party_event import advance_event
+
+        guild_dir = self.directory / 'guilds' / '123'
+        legacy = guild_dir / 'recluitingMessage'
+        legacy.mkdir(parents=True)
+        (legacy / '1.txt').write_text('legacy template {hour}', encoding='utf-8')
+        canonical = guild_dir / 'recruitingMessage'
+        for directory, expected in ((legacy, 'legacy template'), (canonical, 'canonical template')):
+            with self.subTest(directory=directory.name):
+                if directory == canonical:
+                    canonical.mkdir()
+                    (canonical / '1.txt').write_text('canonical template {hour}', encoding='utf-8')
+                await self.app.fetch()
+                state = self.app.states[123]
+                message = SimpleNamespace(add_reaction=AsyncMock())
+                state.PARTY_CH = SimpleNamespace(send=AsyncMock(return_value=message))
+                now = now_jst()
+                event = state.add_event(EventDefinition(title='test', starts_at=now + timedelta(minutes=30)))
+                await advance_event(self.app.schedulers[123].runtime, event, now)
+                self.assertIsNone(event.error)
+                self.assertIn(expected, state.PARTY_CH.send.call_args.kwargs['content'])
+                self.assertNotIn('{hour}', state.PARTY_CH.send.call_args.kwargs['content'])
+                message.add_reaction.assert_awaited_once_with(state.RECRUITING_EMOJI)
+
     async def test_fetch_keeps_live_event_and_context(self):
         await self.app.fetch()
         state = self.app.states[123]

@@ -53,6 +53,10 @@ python -m pip install -e .
 `channels.command` と `settingRoles` はロール管理Botが使用します。
 パーティBotはロールを参照し、付与・解除は行いません。
 
+募集ログは `channels.recruit-log`、参加リアクションは `emojis.recruiting`、
+ライトパーティの絵文字は `emojis.liteparty` で設定します。
+旧キー `recluit-log`、`recluting`、`lightparty` も読み込めます。両方ある場合は新キーを優先します。
+
 別々のトークンファイルを用意します。
 
 ```json
@@ -81,7 +85,10 @@ python -m party_bot "C:/path/to/chrome.exe" "C:/path/to/chromedriver.exe"
 
 従来の `python main.py ...` もパーティBotの起動入口として残しています。
 相対パスは起動時の作業ディレクトリを基準にします。
-募集文・画像は `guilds/<サーバーID>/recluitingMessage/`、履歴は `reactionLog/` を使用します。
+募集文・画像は `guilds/<サーバーID>/recruitingMessage/`、履歴は `reactionLog/` を使用します。
+旧フォルダー `recluitingMessage/` も、新フォルダーがない場合に読み込みます。
+募集文・画像は `1.txt`、`1-1.png`、`2.md`、`2.png` のように番号を付けます。
+テキストの `{hour}` は開催時刻、`{count}` は募集人数に置き換わります。
 募集文がない場合は標準文を使用します。データの基準は `--data-dir`、
 兵団選択の保存先は `--selections` で変更できます。
 

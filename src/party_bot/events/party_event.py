@@ -75,7 +75,7 @@ async def advance_event(runtime, event: EventInstance, now=None):
 async def _process_phase(runtime, event, phase, now):
     guild = runtime.get_guild()
     if phase is EventPhase.RECRUITING:
-        items = runtime.get_directory_items(f"guilds/{guild.GUILD.id}/recluitingMessage")
+        items = runtime.get_directory_items(guild.recruitingMessageDirectory)
         template = event.definition.recruitment_text
         if not template:
             template = items[-1].text if items else "{hour}時の参加者を募集します。参加者: {count}人"

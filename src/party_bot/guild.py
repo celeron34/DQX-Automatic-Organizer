@@ -14,6 +14,7 @@ class Guild:
         self.PARTY_CH:discord.TextChannel = None # 募集チャンネル
         self.PARTY_LOG:discord.TextChannel = None # パーティログチャンネル
         self.RECRUIT_LOG_CH:discord.TextChannel = None # 募集ログチャンネル
+        self.recruitingMessageDirectory = f"guilds/{guild}/recruitingMessage"
 
         self.selected_force_ids: set[int | None] = {None}
         self.events:list[EventInstance] = [] # 進行中または今後予定されているイベント

@@ -21,7 +21,9 @@ from .parties.models import PartyContext, RoleInfo, Participant, Guest, LightPar
 from .scheduler import EventScheduler
 from .services.defense_schedule import getTable, now_jst
 from .services.settings import load_selections, save_selections
-from .support_utils import getDirectoryItems, recruitMessageReplace, printTraceback, checkRoleRight
+from .support_utils import (getCompatibleConfigValue, getDirectoryItems,
+                            getRecruitingMessageDirectory, recruitMessageReplace,
+                            printTraceback, checkRoleRight)
 from .ui.reactions import handle_reaction, search_party
 from .ui.views import ViewContext, ApproveView, DummyApproveView, PartyView, FormationTopView, RebootView
 
@@ -74,11 +76,17 @@ class PartyApplication:
             # Update configuration in place: live events and their contexts survive.
             state.GUILD = self.client.get_guild(guild_id)
             for attr, key in (("PARTY_CH", "party"), ("PARTY_LOG", "party-log"),
-                              ("DEV_CH", "develop"), ("RECRUIT_LOG_CH", "recluit-log")):
+                              ("DEV_CH", "develop")):
                 setattr(state, attr, self.client.get_channel(info["channels"][key]))
-            for attr, key in (("RECRUITING_EMOJI", "recluting"), ("FULLPARTY_EMOJI", "fullparty"),
-                              ("LIGHTPARTY_EMOJI", "lightparty")):
-                setattr(state, attr, self.client.get_emoji(info["emojis"][key]))
+            state.RECRUIT_LOG_CH = self.client.get_channel(
+                getCompatibleConfigValue(info["channels"], "recruit-log", "recluit-log"))
+            state.recruitingMessageDirectory = getRecruitingMessageDirectory(
+                guild_id, root=str(self.data_dir / "guilds"))
+            state.RECRUITING_EMOJI = self.client.get_emoji(
+                getCompatibleConfigValue(info["emojis"], "recruiting", "recluting"))
+            state.FULLPARTY_EMOJI = self.client.get_emoji(info["emojis"]["fullparty"])
+            state.LIGHTPARTY_EMOJI = self.client.get_emoji(
+                getCompatibleConfigValue(info["emojis"], "liteparty", "lightparty"))
             state.ROLES = {state.GUILD.get_role(item["role"]):
                            RoleInfo(self.client.get_emoji(item["emoji"]), name, item["count"])
                            for name, item in info["raidRoles"].items()}
@@ -94,7 +102,7 @@ class PartyApplication:
                     lambda event, s=state: self.view_context(s, event))
                 runtime = EventRuntime(
                     get_guild=lambda s=state: s, client=self.client,
-                    get_directory_items=lambda relative: getDirectoryItems(str(self.data_dir / relative)),
+                    get_directory_items=getDirectoryItems,
                     recruit_message_replace=recruitMessageReplace,
                     create_speed_parties=factory.speed, create_light_parties=factory.light,
                     formation_top_view=lambda event, s=state, **kw: FormationTopView(context=self.view_context(s, event), **kw),
