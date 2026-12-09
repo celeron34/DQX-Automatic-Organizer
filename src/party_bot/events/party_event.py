@@ -83,6 +83,13 @@ async def _process_phase(runtime, event, phase, now):
     guild = runtime.get_guild()
     channel = event.channel(guild) if phase in (EventPhase.RECRUITING, EventPhase.REMINDER) else None
     if phase is EventPhase.RECRUITING:
+        if isinstance(channel, discord.CategoryChannel):
+            suffix = f"-{event.starts_at:%Y%m%d-%H%M}"
+            event.created_channel = await channel.create_text_channel(
+                name=event.title[:100 - len(suffix)] + suffix,
+                reason=f"募集イベント {event.event_id}")
+            event.checkpoint()
+            channel = event.created_channel
         items = [] if event.definition.recruitment_text else runtime.get_directory_items(guild.recruitingMessageDirectory)
         template = event.definition.recruitment_text
         if not template:

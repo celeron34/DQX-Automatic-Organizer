@@ -79,7 +79,7 @@ class EventSetupView(SetupView):
         self.add_item(self._template_select)
         self.update_templates()
         channels = discord.ui.Select(select_type=discord.ComponentType.channel_select, placeholder='投稿先（空欄でBot設定）',
-                                     min_values=0, channel_types=[discord.ChannelType.text], row=2)
+                                     min_values=0, channel_types=[discord.ChannelType.text, discord.ChannelType.category], row=2)
         channels.callback = self.choose_channel
         self.add_item(channels)
         self._channels = channels

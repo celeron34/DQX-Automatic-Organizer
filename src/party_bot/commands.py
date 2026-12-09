@@ -4,6 +4,7 @@ from dataclasses import replace
 import csv
 import io
 import logging
+from typing import Union
 
 import discord
 from .events.definition import EventDefinition
@@ -55,8 +56,10 @@ def register_slash_commands(client, app):
             raise ValueError("募集文は1500文字以内で入力してください")
         if channel is not None:
             if channel.guild.id != state.GUILD.id:
-                raise ValueError("投稿先は同じサーバーのテキストチャンネルを指定してください")
+                raise ValueError("投稿先は同じサーバーのテキストチャンネルまたはカテゴリーを指定してください")
             permissions = channel.permissions_for(channel.guild.me)
+            if isinstance(channel, discord.CategoryChannel) and not permissions.manage_channels:
+                raise ValueError("投稿先カテゴリーでBotにチャンネル管理の権限が必要です")
             required = ("view_channel", "send_messages", "read_message_history", "add_reactions",
                         "create_public_threads", "send_messages_in_threads")
             if not all(getattr(permissions, name) for name in required):
@@ -232,7 +235,7 @@ def register_slash_commands(client, app):
         title: discord.Option(str, description="イベント名（省略で対話画面）", min_length=1, max_length=100) = None,
         starts_at: discord.Option(str, description="開催日時（日本時間）: YYYY-MM-DD HH:MM") = None,
         recruitment_text: discord.Option(str, description="募集文（省略するとBot設定の募集文）", max_length=1500) = "",
-        channel: discord.TextChannel = None,
+        channel: Union[discord.TextChannel, discord.CategoryChannel] = None,
         recruit_before: discord.Option(int, description="開始何分前に募集するか（既定30）", min_value=11, max_value=525600) = 30,
         remind_before: discord.Option(int, description="開始何分前にリマインドするか（省略または0で通知なし）", min_value=0, max_value=525600) = 0,
         end_after: discord.Option(int, description="開始何分後に終了するか（既定60）", min_value=1, max_value=525600) = 60,
@@ -370,7 +373,8 @@ def register_slash_commands(client, app):
         for event in items[(page - 1) * page_size:page * page_size]:
             status = ("取消済み" if event.cancelled else "終了" if event.completed else
                       "停止中" if event.failed_phase else "進行中" if event.is_live else "予定")
-            channel_id = (event.definition.channel_id
+            channel_id = (getattr(event.created_channel, "id", None)
+                          or event.definition.channel_id
                           or getattr(getattr(event.recruiting_message, "channel", None), "id", None)
                           or state.PARTY_CH.id)
             kind = "自動" if event.scheduled else "手動"
@@ -398,7 +402,7 @@ def register_slash_commands(client, app):
         title: discord.Option(str, description="新しいイベント名", min_length=1, max_length=100) = None,
         starts_at: discord.Option(str, description="新しい開催日時（日本時間）: YYYY-MM-DD HH:MM") = None,
         recruitment_text: discord.Option(str, description="募集文（-で既定の募集文に戻す）", max_length=1500) = None,
-        channel: discord.TextChannel = None,
+        channel: Union[discord.TextChannel, discord.CategoryChannel] = None,
         recruit_before: discord.Option(int, description="開始何分前に募集するか", min_value=11, max_value=525600) = None,
         remind_before: discord.Option(int, description="開始何分前にリマインドするか（0で通知を解除）", min_value=0, max_value=525600) = None,
         end_after: discord.Option(int, description="開始何分後に終了するか", min_value=1, max_value=525600) = None,

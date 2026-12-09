@@ -117,6 +117,7 @@ class EventInstance:
     cancelled: bool = False
     phase_in_progress: EventPhase | None = None
     formation_message: Any = None
+    created_channel: Any = None
     schedule_starts_at: datetime | None = None
     schedule_override: bool = False
     checkpoint: Any = field(default=lambda: None, repr=False, compare=False)
@@ -161,6 +162,8 @@ class EventInstance:
         return self.starts_at - timedelta(minutes=10)
 
     def channel(self, guild):
+        if self.created_channel is not None:
+            return self.created_channel
         if self.definition.channel_id is None:
             return getattr(self.recruiting_message, "channel", None) or guild.PARTY_CH
         channel = guild.GUILD.get_channel(self.definition.channel_id)

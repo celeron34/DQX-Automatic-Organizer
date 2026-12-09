@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
+import discord
 
 from party_bot.guild import Guild
 from party_bot.events.definition import EventDefinition, EventPhase
@@ -44,6 +45,25 @@ class EventRuntimeTests(unittest.IsolatedAsyncioTestCase):
             reboot=AsyncMock(), get_reboot_schedule=lambda: False, participant_type=participant,
             speed_party_type=FakeSpeedParty, light_party_type=type("FakeLightParty", (), {}),
             log_directory=Path(self.temp.name))
+
+    async def test_category_formation_creates_party_thread_in_new_text_channel(self):
+        category = Mock(spec=discord.CategoryChannel)
+        channel = Mock(spec=discord.TextChannel)
+        channel.send = AsyncMock(return_value=self.message)
+        channel.fetch_message = AsyncMock(return_value=self.message)
+        category.create_text_channel = AsyncMock(return_value=channel)
+        self.guild.GUILD.get_channel = lambda _: category
+        event = self.guild.add_event(EventDefinition(
+            title='category event', starts_at=self.now + timedelta(minutes=30), channel_id=20))
+        party = FakeSpeedParty()
+        self.runtime.create_speed_parties.return_value = [party]
+        await advance_event(self.runtime, event, self.now)
+        await advance_event(self.runtime, event, event.formation_at)
+        self.assertIsNone(event.error)
+        self.assertIs(party.thread, self.message.create_thread.return_value)
+        self.message.create_thread.assert_awaited_once_with(name='category event FullParty:1', auto_archive_duration=60)
+        category.create_text_channel.assert_awaited_once()
+        self.guild.PARTY_CH.send.assert_not_awaited()
 
     async def test_late_tick_catches_up_once_and_keeps_event_members_separate(self):
         first = self.guild.add_event(EventDefinition(title="force2", starts_at=self.now+timedelta(minutes=29), force_id=2))

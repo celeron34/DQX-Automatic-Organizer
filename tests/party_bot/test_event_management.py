@@ -116,6 +116,62 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
                             restored.starts_at - timedelta(minutes=20))
         self.assertEqual(self.channels[9].send.await_count, before)
 
+    def category(self, *, manage_channels=True):
+        category = Mock(spec=discord.CategoryChannel)
+        category.id, category.guild = 20, self.guild
+        permissions = discord.Permissions.all()
+        permissions.manage_channels = manage_channels
+        category.permissions_for.return_value = permissions
+        category.create_text_channel = AsyncMock(return_value=self.channels[9])
+        self.channels[20] = category
+        return category
+
+    async def test_category_creates_channel_and_restores_destination_for_reminder_and_formation(self):
+        category = self.category()
+        event = await self.create(channel=category, recruitment_text='募集 {count}人', remind_before=15)
+        self.channels[9].send.return_value = self.message(55)
+        runtime = self.app.schedulers[123].runtime
+        await advance_event(runtime, event, event.recruit_at)
+        self.assertIsNone(event.error)
+        category.create_text_channel.assert_awaited_once_with(
+            name='周回-20300102-2100', reason=f'募集イベント {event.event_id}')
+        self.assertIs(event.channel(self.app.states[123]), self.channels[9])
+        self.assertEqual(event.definition.channel_id, 20)
+        self.channels[1].send.assert_not_awaited()
+        self.channels[9].fetch_message.return_value = event.recruiting_message
+        restored, = await self.restart()
+        self.assertIs(restored.created_channel, self.channels[9])
+        runtime = self.app.schedulers[123].runtime
+        await advance_event(runtime, restored, restored.remind_at)
+        self.assertIn('開始', self.channels[9].send.call_args.args[0])
+        self.guild.chunk = AsyncMock()
+        await advance_event(runtime, restored, restored.formation_at)
+        self.assertIsNone(restored.error)
+        self.assertIn('編成が完了', self.channels[9].send.call_args.args[0])
+        category.create_text_channel.assert_awaited_once()
+        listing, ctx = await self.command('f-events')
+        await listing.callback(ctx)
+        self.assertIn('<#9>', ctx.respond.call_args.args[0])
+
+    async def test_category_requires_channel_management_permission(self):
+        command, ctx = await self.command('f-formation')
+        await command.callback(ctx, title='周回', starts_at='2030-01-02 21:00',
+                               channel=self.category(manage_channels=False))
+        self.assertEqual(self.app.states[123].events, [])
+        self.assertIn('チャンネル管理', ctx.respond.call_args.args[0])
+
+    async def test_category_creation_failure_stops_without_posting_or_retry(self):
+        category = self.category()
+        category.create_text_channel.side_effect = RuntimeError('cannot create')
+        event = await self.create(channel=category)
+        runtime = self.app.schedulers[123].runtime
+        await advance_event(runtime, event, event.recruit_at)
+        self.assertEqual(event.failed_phase, EventPhase.RECRUITING)
+        await advance_event(runtime, event, event.recruit_at)
+        category.create_text_channel.assert_awaited_once()
+        self.channels[1].send.assert_not_awaited()
+        self.channels[9].send.assert_not_awaited()
+
     async def test_cancel_live_event_persists_and_stops_progress_and_controls(self):
         event = await self.create()
         event.recruiting_message = self.message(55)

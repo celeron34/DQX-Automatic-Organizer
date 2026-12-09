@@ -45,6 +45,7 @@ def snapshot(event):
             "end_after": definition.end_after,
             "light_party_limit": definition.light_party_limit,
             "channel_id": definition.channel_id, "recruitment_text": definition.recruitment_text,
+            "created_channel_id": event.created_channel.id if event.created_channel else None,
             "formation": definition.formation, "force_id": definition.force_id, "scheduled": event.scheduled,
             "schedule_override": event.schedule_override,
             "schedule_starts_at": event.schedule_starts_at.isoformat() if event.schedule_starts_at else None,
@@ -128,6 +129,8 @@ async def restore_runtime(app, state, event, data):
         if None in roles:
             raise ValueError("保存済み参加者のロールが見つかりません")
         return Participant(await member(value["id"]), roles)
+    if data.get("created_channel_id"):
+        event.created_channel = await channel(data["created_channel_id"])
     event.recruiting_message = await message(data.get("recruiting_message"))
     event.formation_message = await message(data.get("formation_message"))
     event.recruiting_members = [await member(uid) for uid in data.get("recruiting_members", [])]
