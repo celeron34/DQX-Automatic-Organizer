@@ -5,6 +5,7 @@ from dataclasses import replace
 
 from party_bot.parties.models import RoleInfo
 from party_bot.events.definition import EventDefinition, EventInstance
+from party_bot.services.settings import force_label
 
 
 class Guild:
@@ -24,6 +25,7 @@ class Guild:
         self.force_ids_from_config = False
         self.auto_settings = None
         self.auto_definition = None
+        self.force_names = {}
 
         # リアクション
         self.RECRUITING_EMOJI:discord.Emoji = None # 参加リアクション
@@ -60,7 +62,7 @@ class Guild:
             recruit_before = self.auto_definition.recruit_before if self.auto_definition else 30
             if entry.datetime <= now + timedelta(minutes=recruit_before) and key not in existing:
                 continue
-            title = "全兵団" if force_id is None else f"兵団ID {force_id}"
+            title = force_label(force_id, self.force_names)
             formation = (dict(self.auto_definition.formation) if self.auto_definition and self.auto_definition.formation is not None else
                          {role.id: info.count for role, info in self.ROLES.items()} if self.ROLES else None)
             definition = replace(self.auto_definition or EventDefinition(), title=title, starts_at=entry.datetime,

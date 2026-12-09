@@ -1,0 +1,101 @@
+import unittest
+import tempfile
+from pathlib import Path
+from datetime import timedelta
+from unittest.mock import patch
+
+from . import test_event_management
+from party_bot.services.defense_schedule import DefenseScheduleEntry
+from party_bot.services.force_names import ForceNameStore
+
+
+class ForceNameStoreTests(unittest.TestCase):
+    def test_persistence_isolation_delete_and_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'force_names.json'
+            store = ForceNameStore(path)
+            self.assertEqual(store.get(123), {})
+            store.save(123, {0: '全兵団カスタム', 3: 'テスト兵団'})
+            store.save(456, {3: '別サーバー'})
+            restored = ForceNameStore(path)
+            self.assertEqual(restored.get(123), {0: '全兵団カスタム', 3: 'テスト兵団'})
+            self.assertEqual(restored.get(456), {3: '別サーバー'})
+            for names in ({-1: '不可'}, {3: ' '}, {3: 'a\nb'}, {3: 'a' * 101}):
+                with self.assertRaises(ValueError):
+                    restored.save(123, names)
+            self.assertEqual(restored.get(123)[3], 'テスト兵団')
+            restored.save(123, {})
+            self.assertEqual(ForceNameStore(path).get(123), {})
+            self.assertEqual(ForceNameStore(path).get(456), {3: '別サーバー'})
+
+
+class ForceNameTests(unittest.IsolatedAsyncioTestCase):
+    setUp = test_event_management.EventManagementTests.setUp
+    command = test_event_management.EventManagementTests.command
+    restart = test_event_management.EventManagementTests.restart
+
+    async def test_edit_list_delete_and_restart(self):
+        command, ctx = await self.command('f-force-name')
+        await command.callback(ctx, force_id=3, name='  テスト兵団  ')
+        self.assertEqual(self.app.states[123].force_names, {3: 'テスト兵団'})
+        await command.callback(ctx)
+        self.assertIn('3: テスト兵団', ctx.respond.call_args.args[0])
+        self.assertEqual(ForceNameStore(self.directory / 'force_names.json').get(999), {})
+        await self.restart()
+        self.assertEqual(self.app.states[123].force_names, {3: 'テスト兵団'})
+        command, ctx = await self.command('f-force-name')
+        await command.callback(ctx, force_id=3, delete=True)
+        await self.restart()
+        self.assertEqual(self.app.states[123].force_names, {})
+
+    async def test_schedule_uses_names_and_preserves_existing_instances(self):
+        command, ctx = await self.command('f-force-name')
+        await command.callback(ctx, force_id=3, name='テスト兵団')
+        await command.callback(ctx, force_id=0, name='全兵団カスタム')
+        state = self.app.states[123]
+        state.selected_force_ids = {3, None, 4}
+        starts_at = self.now + timedelta(hours=2)
+        entries = [DefenseScheduleEntry(starts_at, 3, False),
+                   DefenseScheduleEntry(starts_at, 19, True),
+                   DefenseScheduleEntry(starts_at, 4, False)]
+        state.sync_schedule(entries, self.now)
+        self.assertEqual({event.title for event in state.events},
+                         {'テスト兵団', '全兵団カスタム', '兵団ID 4'})
+        old_ids = {event.event_id for event in state.events}
+        await command.callback(ctx, force_id=3, name='変更後')
+        state.sync_schedule(entries + [DefenseScheduleEntry(starts_at + timedelta(hours=1), 3, False)], self.now)
+        self.assertEqual({event.title for event in state.events if event.event_id in old_ids},
+                         {'テスト兵団', '全兵団カスタム', '兵団ID 4'})
+        self.assertEqual([event.title for event in state.events if event.event_id not in old_ids], ['変更後'])
+
+    async def test_rejects_invalid_input_and_non_operator(self):
+        command, ctx = await self.command('f-force-name')
+        for options in ({'name': '名前'}, {'force_id': -1, 'name': '名前'},
+                        {'force_id': 3, 'name': '   '}, {'force_id': 3, 'name': 'a\nb'},
+                        {'force_id': 3, 'name': 'a' * 101},
+                        {'force_id': 3, 'name': '名前', 'delete': True}):
+            await command.callback(ctx, **options)
+            self.assertEqual(self.app.states[123].force_names, {})
+        ctx.author.guild_permissions.manage_guild = False
+        await command.callback(ctx, force_id=3, name='不可')
+        self.assertIn('サーバー管理権限', ctx.respond.call_args.args[0])
+        self.assertFalse((self.directory / 'force_names.json').exists())
+
+    async def test_failed_save_keeps_previous_mapping(self):
+        command, ctx = await self.command('f-force-name')
+        await command.callback(ctx, force_id=3, name='元の名前')
+        with patch.object(self.app.force_names, 'save', side_effect=OSError('disk full')):
+            with self.assertLogs(level='ERROR'):
+                await command.callback(ctx, force_id=3, name='変更後')
+        self.assertEqual(self.app.states[123].force_names, {3: '元の名前'})
+        await self.restart()
+        self.assertEqual(self.app.states[123].force_names, {3: '元の名前'})
+
+    async def test_forces_displays_registered_names(self):
+        command, ctx = await self.command('f-force-name')
+        await command.callback(ctx, force_id=3, name='テスト兵団')
+        command, ctx = await self.command('f-forces')
+        with patch.object(self.app, 'get_schedule', return_value=[
+                DefenseScheduleEntry(self.now + timedelta(hours=2), 3, False)]):
+            await command.callback(ctx)
+        self.assertIn('3: テスト兵団', ctx.respond.call_args.args[0])

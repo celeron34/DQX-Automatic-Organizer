@@ -29,6 +29,21 @@ class GuildStateTests(unittest.TestCase):
         self.assertEqual({event.definition.force_id for event in self.guild.events}, {2, 3})
         self.assertEqual(len({event.event_id for event in self.guild.events}), 2)
 
+    def test_force_names_apply_to_new_slots_only(self):
+        starts_at = self.now + timedelta(hours=1)
+        self.guild.selected_force_ids = {None, 3, 4}
+        self.guild.force_names = {0: '全兵団カスタム', 3: 'テスト兵団'}
+        entries = [DefenseScheduleEntry(starts_at, 19, True),
+                   DefenseScheduleEntry(starts_at, 3, False),
+                   DefenseScheduleEntry(starts_at, 4, False)]
+        self.guild.sync_schedule(entries, self.now)
+        self.assertEqual({event.title for event in self.guild.events},
+                         {'全兵団カスタム', 'テスト兵団', '兵団ID 4'})
+        self.guild.force_names[3] = '変更後'
+        self.guild.sync_schedule(entries + [DefenseScheduleEntry(starts_at + timedelta(hours=1), 3, False)], self.now)
+        self.assertEqual([event.title for event in self.guild.events if event.definition.force_id == 3],
+                         ['テスト兵団', '変更後'])
+
     def test_refresh_preserves_live_and_manual_events_and_reuses_future_slot(self):
         self.guild.selected_force_ids = {None}
         starts_at = self.now + timedelta(hours=1)

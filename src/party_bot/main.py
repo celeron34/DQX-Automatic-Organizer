@@ -25,6 +25,7 @@ from .services.settings import load_selections, save_selections
 from .services.event_store import EventStore, decode, restore_runtime
 from .services.formation_templates import FormationTemplateStore
 from .services.auto_schedule import AutoScheduleSettings, AutoScheduleStore
+from .services.force_names import ForceNameStore
 from .support_utils import (getCompatibleConfigValue, getDirectoryItems,
                             getRecruitingMessageDirectory, recruitMessageReplace,
                             printTraceback, checkRoleRight)
@@ -42,6 +43,7 @@ class PartyApplication:
         self.event_store = EventStore(events or self.data_dir / "events.json")
         self.formation_templates = FormationTemplateStore(self.data_dir / "formation_templates.json")
         self.auto_schedule_store = AutoScheduleStore(self.data_dir / "auto_schedules.json")
+        self.force_names = ForceNameStore(self.data_dir / "force_names.json")
         self._restored_guilds = set()
         self.browser_path = browser_path
         self.driver_path = driver_path
@@ -83,6 +85,7 @@ class PartyApplication:
                 state = self.states[guild_id] = Guild(guild_id, self.client)
                 state.selected_force_ids = selections.get(guild_id, set())
             state.force_ids_from_config = "force_ids" in info
+            state.force_names = self.force_names.get(guild_id)
             if state.force_ids_from_config:
                 force_ids = info["force_ids"]
                 if not isinstance(force_ids, list) or any(type(value) is not int or value < 0 for value in force_ids):

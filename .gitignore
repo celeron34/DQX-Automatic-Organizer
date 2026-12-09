@@ -8,6 +8,8 @@ formation_templates.json
 formation_templates.json.tmp
 auto_schedules.json
 auto_schedules.json.tmp
+force_names.json
+force_names.json.tmp
 *.egg-info/
 build/
 dist/

@@ -125,6 +125,54 @@ def register_slash_commands(client, app):
         except OSError:
             logging.exception('Could not save automatic schedule settings')
             await event_error(ctx, "自動スケジュール設定の保存に失敗しました。保存先を確認してください")
+    @client.slash_command(name="f-force-name", description="兵団IDの表示名を登録・確認・削除（引数なしで一覧）")
+    @discord.default_permissions(manage_guild=True)
+    async def force_name(
+        ctx: discord.ApplicationContext,
+        force_id: discord.Option(int, description="兵団ID（0は全兵団）", min_value=0) = None,
+        name: discord.Option(str, description="募集に使う表示名", min_length=1, max_length=100) = None,
+        delete: discord.Option(bool, description="登録した表示名を削除し既定名に戻す") = False,
+    ):
+        state = await state_for(ctx, operator=True)
+        if state is None:
+            return
+        try:
+            if force_id is not None and force_id < 0:
+                raise ValueError("兵団IDは0以上で指定してください")
+            if force_id is None and (name is not None or delete):
+                raise ValueError("登録・削除する兵団IDを指定してください")
+            if delete and name is not None:
+                raise ValueError("表示名の登録と削除は同時に指定できません")
+            if name is None and not delete:
+                if force_id is not None:
+                    text = f"{force_id}: {force_label(force_id, state.force_names)}"
+                else:
+                    lines = [f"{key}: {value}" for key, value in sorted(state.force_names.items())]
+                    text = "兵団ID → 表示名（このサーバー）\n" + ('\n'.join(lines) or "登録なし（0は全兵団、その他は兵団IDで表示）")
+                # Split on lines so large tables remain fully inspectable.
+                chunk = ''
+                for line in text.splitlines():
+                    if len(chunk) + len(line) + 1 > 1900:
+                        await ctx.respond(chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                        chunk = ''
+                    chunk += line + '\n'
+                await ctx.respond(chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                return
+            names = dict(state.force_names)
+            if delete:
+                names.pop(force_id, None)
+            else:
+                names[force_id] = name.strip()
+            app.force_names.save(state.GUILD.id, names)
+            state.force_names = names
+            await ctx.respond(f"{force_id}: {force_label(force_id, names)} を保存しました。今後新しく生成する自動募集に反映します。",
+                              ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except ValueError as error:
+            await event_error(ctx, error)
+        except OSError:
+            logging.exception('Could not save force names')
+            await event_error(ctx, "兵団表示名の保存に失敗しました。保存先を確認してください")
+
     @client.slash_command(name="f-forces", description="兵団ID・開催予定・自動募集の選択状態を表示")
     async def forces(ctx: discord.ApplicationContext):
         state = await state_for(ctx)
@@ -141,8 +189,8 @@ def register_slash_commands(client, app):
         lines = ["0 = 全兵団。" + hint]
         for force_id, starts_at in upcoming.items():
             selected = "選択中" if force_id in state.selected_force_ids else "未選択"
-            lines.append(f"{0 if force_id is None else force_id}: {force_label(force_id)} / {starts_at:%m/%d %H:%M} / {selected}")
-        await ctx.respond("\n".join(lines)[:1900])
+            lines.append(f"{0 if force_id is None else force_id}: {force_label(force_id, state.force_names)} / {starts_at:%m/%d %H:%M} / {selected}")
+        await ctx.respond("\n".join(lines)[:1900], allowed_mentions=discord.AllowedMentions.none())
 
     @client.slash_command(name="f-force", description="自動募集する兵団を追加・解除（0は全兵団）")
     @discord.default_permissions(manage_guild=True)
@@ -174,7 +222,8 @@ def register_slash_commands(client, app):
             state.selected_force_ids = previous
             raise
         state.sync_schedule(entries)
-        await ctx.respond(f"{force_label(target)} の自動募集を" + ("有効にしました" if enabled else "解除しました") + "。進行中のイベントは保持します。")
+        await ctx.respond(f"{force_label(target, state.force_names)} の自動募集を" + ("有効にしました" if enabled else "解除しました") + "。進行中のイベントは保持します。",
+                          allowed_mentions=discord.AllowedMentions.none())
 
     @client.slash_command(name="f-formation", description="イベント名と開催日時を指定して募集・編成イベントを作成")
     @discord.default_permissions(manage_guild=True)

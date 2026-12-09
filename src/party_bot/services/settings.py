@@ -23,5 +23,6 @@ def save_selections(path, states):
     temporary.replace(path)
 
 
-def force_label(force_id):
-    return "全兵団" if force_id is None else f"兵団ID:{force_id}"
+def force_label(force_id, names=None):
+    key = 0 if force_id is None else force_id
+    return (names or {}).get(key, "全兵団" if key == 0 else f"兵団ID {key}")
