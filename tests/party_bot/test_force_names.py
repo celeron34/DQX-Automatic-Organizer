@@ -99,3 +99,43 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
                 DefenseScheduleEntry(self.now + timedelta(hours=2), 3, False)]):
             await command.callback(ctx)
         self.assertIn('3: テスト兵団', ctx.respond.call_args.args[0])
+
+    async def test_schedule_list_shows_all_cached_slots_without_fetching(self):
+        command, ctx = await self.command('f-schedule-list')
+        state = self.app.states[123]
+        state.force_names = {3: 'テスト兵団', 0: '全兵団カスタム'}
+        state.selected_force_ids = {3}
+        entries = [DefenseScheduleEntry(self.now + timedelta(hours=2), 19, True),
+                   DefenseScheduleEntry(self.now - timedelta(hours=1), 3, False),
+                   DefenseScheduleEntry(self.now + timedelta(hours=1), 4, False)]
+        self.app.schedule_entries = entries.copy()
+        ctx.author.guild_permissions.manage_guild = False
+        with patch.object(self.app, 'get_schedule') as fetch:
+            await command.callback(ctx)
+        fetch.assert_not_called()
+        text = ctx.respond.call_args.args[0]
+        self.assertIn('2030-01-01 11:00 / 3 / テスト兵団', text)
+        self.assertIn('2030-01-01 13:00 / 4 / 兵団ID 4', text)
+        self.assertIn('2030-01-01 14:00 / 0 / 全兵団カスタム', text)
+        self.assertLess(text.index('11:00'), text.index('13:00'))
+        self.assertLess(text.index('13:00'), text.index('14:00'))
+        self.assertEqual(self.app.schedule_entries, entries)
+        self.assertEqual(state.selected_force_ids, {3})
+        self.assertEqual(state.events, [])
+        self.assertTrue(ctx.respond.call_args.kwargs['ephemeral'])
+        self.assertFalse(ctx.respond.call_args.kwargs['allowed_mentions'].everyone)
+
+    async def test_schedule_list_empty_and_large_cache(self):
+        command, ctx = await self.command('f-schedule-list')
+        await command.callback(ctx)
+        self.assertIn('取得済みの時刻表はありません', ctx.respond.call_args.args[0])
+        ctx.respond.reset_mock()
+        self.app.schedule_entries = [DefenseScheduleEntry(self.now + timedelta(hours=i), 3, False)
+                                     for i in range(120)]
+        await command.callback(ctx)
+        messages = [call.args[0] for call in ctx.respond.call_args_list]
+        self.assertGreater(len(messages), 1)
+        self.assertTrue(all(len(message) <= 1900 for message in messages))
+        rows = ''.join(messages).splitlines()[1:]
+        self.assertEqual(rows, [f'{entry.datetime:%Y-%m-%d %H:%M} / 3 / 兵団ID 3'
+                                for entry in self.app.schedule_entries])

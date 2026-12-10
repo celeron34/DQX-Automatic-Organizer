@@ -176,6 +176,26 @@ def register_slash_commands(client, app):
             logging.exception('Could not save force names')
             await event_error(ctx, "兵団表示名の保存に失敗しました。保存先を確認してください")
 
+    @client.slash_command(name="f-schedule-list", description="取得済みの開催日時・兵団ID・登録兵団名を一覧表示")
+    async def schedule_list(ctx: discord.ApplicationContext):
+        state = await state_for(ctx)
+        if state is None:
+            return
+        entries = sorted(app.schedule_entries, key=lambda entry: entry.datetime)
+        lines = ["取得済み時刻表（日本時間） / 兵団ID / 登録兵団名"]
+        if not entries:
+            lines.append("取得済みの時刻表はありません。")
+        for entry in entries:
+            force_id = 0 if entry.is_all_forces else entry.force_id
+            lines.append(f"{entry.datetime:%Y-%m-%d %H:%M} / {force_id} / {force_label(force_id, state.force_names)}")
+        chunk = ''
+        for line in lines:
+            if len(chunk) + len(line) + 1 > 1900:
+                await ctx.respond(chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                chunk = ''
+            chunk += line + '\n'
+        await ctx.respond(chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
     @client.slash_command(name="f-forces", description="兵団ID・開催予定・自動募集の選択状態を表示")
     async def forces(ctx: discord.ApplicationContext):
         state = await state_for(ctx)

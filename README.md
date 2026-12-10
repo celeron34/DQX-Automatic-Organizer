@@ -108,6 +108,7 @@ python -m party_bot "C:/path/to/chrome.exe" "C:/path/to/chromedriver.exe"
 `IDs.json` は初期値です。`/f-auto-schedule` で保存した設定がある場合は、そちらを優先します。
 
 - `/f-forces`：兵団ID・次回開催時刻・自動募集の選択状態を表示。
+- `/f-schedule-list`：取得済みの時刻表を、開催日時（日本時間）・兵団ID・このサーバーの登録兵団名の順で全件表示。過去の枠や未選択の兵団も含み、再取得や設定変更は行いません。全兵団のIDは0、名前が未登録なら既定名を表示します。
 - `/f-force-name`：このサーバーの兵団ID→表示名の対応表を表示。`force_id:3 name:表示名` で登録・更新、`force_id:3` で確認、`force_id:3 delete:true` で削除（既定名に戻す）。サーバー管理権限が必要。0は全兵団。表示名は改行なしの1〜100文字で、`force_names.json` に保存され再起動後も保持。新しく生成する自動募集名と `/f-forces` に反映し、作成済みの募集名は維持します。未登録なら「全兵団」または「兵団ID 数字」を使用します。
 - `/f-auto-schedule`：自動スケジュールの対話設定。兵団ID、有効／無効、取得間隔（1〜24時間）、募集・通知・終了の相対分数、編成テンプレート、小規模定員を設定して保存。
 - `/f-auto-schedule force_ids:2,3 enabled:true refresh_hours:6 recruit_before:90 remind_before:30 end_after:120 template:周回用`：引数による設定も可能。省略した項目は現在値を保持。`template:-` でBot設定、`light_party_limit:0` でテンプレート・既定値に戻す。
