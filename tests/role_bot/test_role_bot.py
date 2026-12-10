@@ -1,4 +1,5 @@
 import importlib
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -20,11 +21,12 @@ class RoleBotImportTests(unittest.TestCase):
         bot.assert_not_called()
         opened.assert_not_called()
 
-    def test_create_bot_is_independent_and_registers_only_role_command(self):
+    def test_create_bot_is_independent_and_registers_only_role_commands(self):
         with patch('role_bot.main.discord.Bot') as bot_type:
             bot = create_bot(guild_configs=[])
         self.assertIs(bot, bot_type.return_value)
-        self.assertEqual(bot.slash_command.call_args.kwargs['name'], 'role-settings')
+        self.assertEqual({call.kwargs['name'] for call in bot.slash_command.call_args_list},
+                         {'role-settings', 'role-restart'})
         self.assertEqual(bot.add_listener.call_count, 2)
 
 
@@ -67,6 +69,7 @@ class RoleBotTests(unittest.IsolatedAsyncioTestCase):
             get_channel=Mock(return_value=self.channel),
             get_emoji=Mock(return_value=None), add_view=Mock(),
             user=SimpleNamespace(id=99),
+            close=AsyncMock(),
         )
         self.application = RoleBotApplication(self.bot, [self.config])
 
@@ -156,6 +159,60 @@ class RoleBotTests(unittest.IsolatedAsyncioTestCase):
         await commands['role-settings'](ctx)
         ctx.respond.assert_awaited_once_with('ロール管理権限が必要です', ephemeral=True)
         self.channel.send.assert_not_awaited()
+
+    async def test_restart_preserves_arguments_and_launches_only_once(self):
+        self.application.cli_args = ['--config', 'custom IDs.json', '--token-file', 'custom_token.json']
+        ctx = SimpleNamespace(respond=AsyncMock())
+        with patch('role_bot.main.subprocess.Popen') as popen:
+            await self.application.restart(ctx)
+            await self.application.restart(ctx)
+        popen.assert_called_once_with([sys.executable, '-m', 'role_bot', *self.application.cli_args])
+        self.bot.close.assert_awaited_once()
+
+    async def test_restart_launch_failure_keeps_bot_open_and_allows_retry(self):
+        ctx = SimpleNamespace(respond=AsyncMock())
+        with patch('role_bot.main.subprocess.Popen', side_effect=OSError('cannot launch')):
+            with self.assertRaises(OSError):
+                await self.application.restart(ctx)
+        self.bot.close.assert_not_awaited()
+        with patch('role_bot.main.subprocess.Popen') as popen:
+            await self.application.restart(ctx)
+        popen.assert_called_once()
+        self.bot.close.assert_awaited_once()
+
+    async def test_restart_command_requires_configured_guild_and_manage_guild(self):
+        import discord
+        bot = discord.Bot()
+        self.addAsyncCleanup(bot.close)
+        register_commands(bot, self.application)
+        command = next(c for c in bot.pending_application_commands if c.name == 'role-restart')
+        self.assertTrue(command.default_member_permissions.manage_guild)
+        self.application.restart = AsyncMock()
+        for guild_id, administrator, manage_guild, allowed in (
+            (None, True, True, False), (999, True, True, False),
+            (10, False, False, False), (10, False, True, True), (10, True, False, True),
+        ):
+            with self.subTest(guild_id=guild_id, administrator=administrator, manage_guild=manage_guild):
+                self.application.restart.reset_mock()
+                ctx = SimpleNamespace(
+                    guild=SimpleNamespace(id=guild_id) if guild_id else None,
+                    author=SimpleNamespace(guild_permissions=SimpleNamespace(
+                        administrator=administrator, manage_guild=manage_guild)), respond=AsyncMock())
+                await command.callback(ctx)
+                if allowed:
+                    self.application.restart.assert_awaited_once_with(ctx)
+                else:
+                    self.application.restart.assert_not_awaited()
+                    ctx.respond.assert_awaited_once()
+
+    async def test_entry_point_passes_startup_arguments_to_application(self):
+        import role_bot.main as module
+        args = ['--config', 'custom IDs.json', '--token-file', 'custom_token.json']
+        with patch('pathlib.Path.open', unittest.mock.mock_open(read_data='{"token": "test"}')), \
+                patch.object(module, 'create_bot') as factory:
+            module.main(args)
+        factory.assert_called_once_with('custom IDs.json', cli_args=args)
+        factory.return_value.run.assert_called_once_with('test')
 
 
 if __name__ == '__main__':

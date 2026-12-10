@@ -7,6 +7,8 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+import subprocess
+import sys
 
 import discord
 
@@ -17,13 +19,28 @@ SETTINGS_CONTENT = '## 追加・削除したいロールをタップ\n-# role-bo
 
 
 class RoleBotApplication:
-    def __init__(self, bot, guild_configs):
+    def __init__(self, bot, guild_configs, *, cli_args=()):
         self.bot = bot
         self.guild_configs = {int(config['guildID']): config for config in guild_configs}
         self.messages = {}
         self.views = {}
         self._locks = {guild_id: asyncio.Lock() for guild_id in self.guild_configs}
         self._ready = set()
+        self.cli_args = list(cli_args)
+        self._restarting = False
+
+    async def restart(self, ctx):
+        if self._restarting:
+            await ctx.respond('ロールBotは再起動中です', ephemeral=True)
+            return
+        self._restarting = True
+        try:
+            await ctx.respond('ロールBotを再起動します', ephemeral=True)
+            subprocess.Popen([sys.executable, '-m', 'role_bot', *self.cli_args])
+        except Exception:
+            self._restarting = False
+            raise
+        await self.bot.close()
 
     def make_view(self, guild_id):
         guild = self.bot.get_guild(guild_id)
@@ -88,7 +105,7 @@ class RoleBotApplication:
         await self.publish_settings(payload.guild_id)
 
 
-def create_bot(config_path='IDs.json', *, guild_configs=None):
+def create_bot(config_path='IDs.json', *, guild_configs=None, cli_args=()):
     """Construct a role bot explicitly; token loading belongs to the entry point."""
     if guild_configs is None:
         with Path(config_path).open(encoding='utf-8') as stream:
@@ -96,7 +113,7 @@ def create_bot(config_path='IDs.json', *, guild_configs=None):
     intents = discord.Intents.default()
     intents.members = True
     bot = discord.Bot(intents=intents)
-    application = RoleBotApplication(bot, guild_configs)
+    application = RoleBotApplication(bot, guild_configs, cli_args=cli_args)
     bot.application = application
     bot.add_listener(application.on_ready, 'on_ready')
     bot.add_listener(application.on_raw_message_delete, 'on_raw_message_delete')
@@ -111,4 +128,4 @@ def main(argv=None):
     args = parser.parse_args(argv)
     with Path(args.token_file).open(encoding='utf-8') as stream:
         token = json.load(stream)['token']
-    create_bot(args.config).run(token)
+    create_bot(args.config, cli_args=list(sys.argv[1:] if argv is None else argv)).run(token)
