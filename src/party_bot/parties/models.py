@@ -203,6 +203,9 @@ class LightParty(Party):
         if participant is None:
             return False
         self.members.remove(participant)
+        if self.isEmpty():
+            await self.delete()
+            return True
         if self.thread:
             await self.thread.send(f'{participant.display_name} が離脱\n{self.getPartyMessage(self.context.roles)}')
         if self.alliance and self.membersNum() < self.limit:
@@ -211,6 +214,19 @@ class LightParty(Party):
             await self.message.edit(content=self.getPartyMessage(self.context.roles))
             await self.message.add_reaction(self.context.guild.RECRUITING_EMOJI)
         return True
+
+    async def delete(self):
+        parties = self.context.event.parties
+        if parties is not None and self in parties:
+            parties.remove(self)
+        await self.leaveAllianceParty()
+        await self.removeJoinRequest()
+        for target in (self.thread, self.message):
+            if target is not None:
+                try:
+                    await target.delete()
+                except discord.NotFound:
+                    pass
 
     async def removeGuest(self):
         guest = next((p for p in reversed(self.members) if isinstance(p, Guest)), None)

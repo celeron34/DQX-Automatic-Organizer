@@ -184,13 +184,8 @@ class PartyView(EventView):
                 return
             await interaction.response.defer()
             await party.removeMember(interaction.user)
-            if party.thread:
+            if party.thread and party in (self.context.event.parties or []):
                 await party.thread.remove_user(interaction.user)
-            if party.isEmpty():
-                await party.removeJoinRequest()
-                self.context.event.parties.remove(party)
-                if party.message:
-                    await party.message.delete()
 
     @discord.ui.button(label='ゲスト追加', style=discord.ButtonStyle.green, row=1)
     async def addGuest(self, button, interaction):

@@ -44,7 +44,7 @@ def make_party(event, party_context, number=1, members=None, identity=101):
     party.message = Mock(id=identity, jump_url=f'https://example.test/{identity}', edit=AsyncMock(),
                          remove_reaction=AsyncMock(), clear_reaction=AsyncMock(), add_reaction=AsyncMock(), delete=AsyncMock())
     party.threadControlMessage = Mock(id=identity + 100)
-    party.thread = SimpleNamespace(id=identity, send=AsyncMock(), add_user=AsyncMock(), remove_user=AsyncMock())
+    party.thread = SimpleNamespace(id=identity, send=AsyncMock(), add_user=AsyncMock(), remove_user=AsyncMock(), delete=AsyncMock())
     event.parties.append(party)
     return party
 
@@ -110,6 +110,9 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
         view = views.ApproveView(context=context)
         await press(view, '承認', interaction(owner, target, request))
         self.assertFalse(previous.isMember(applicant))
+        self.assertNotIn(previous, event.parties)
+        previous.message.delete.assert_awaited_once()
+        previous.thread.delete.assert_awaited_once()
         self.assertTrue(target.isMember(applicant))
         self.assertTrue(foreign.isMember(applicant))
         self.assertFalse(target.joins)
@@ -147,6 +150,26 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
         action = interaction(user(1), message=Mock())
         await press(views.FormationTopView(context=context), '新規パーティ生成', action)
         context.create_party.assert_awaited_once_with(action.user, free=True, event=event)
+
+    async def test_leaving_deletes_guest_only_party_and_thread(self):
+        event, _, context, pc = fixture()
+        owner = user(1)
+        party = make_party(event, pc, members=[Participant(owner, {'healer'}), Guest()])
+        await press(views.PartyView(context=context), 'パーティを抜ける', interaction(owner, party))
+        self.assertEqual(event.parties, [])
+        party.message.delete.assert_awaited_once()
+        party.thread.delete.assert_awaited_once()
+        party.thread.remove_user.assert_not_awaited()
+
+    async def test_creating_new_party_deletes_previous_guest_only_party(self):
+        event, _, context, pc = fixture()
+        owner = user(1)
+        party = make_party(event, pc, members=[Participant(owner, {'healer'}), Guest()])
+        await press(views.FormationTopView(context=context), '新規パーティ生成', interaction(owner, party))
+        self.assertEqual(event.parties, [])
+        party.message.delete.assert_awaited_once()
+        party.thread.delete.assert_awaited_once()
+        context.create_party.assert_awaited_once_with(owner, free=True, event=event)
 
     async def test_completed_event_blocks_party_actions(self):
         event, _, context, pc = fixture()

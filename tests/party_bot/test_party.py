@@ -28,7 +28,8 @@ def attach_messages(party, number=100):
     party.message.remove_reaction = AsyncMock()
     party.message.clear_reaction = AsyncMock()
     party.message.add_reaction = AsyncMock()
-    party.thread = SimpleNamespace(id=number, send=AsyncMock(), add_user=AsyncMock())
+    party.message.delete = AsyncMock()
+    party.thread = SimpleNamespace(id=number, send=AsyncMock(), add_user=AsyncMock(), delete=AsyncMock())
     return party
 
 
@@ -136,8 +137,38 @@ class PartyModelTests(unittest.IsolatedAsyncioTestCase):
         party = attach_messages(LightParty(1, [Participant(user, set())], context=context))
         event.parties = [party]
         self.assertTrue(await party.removeMember(user))
-        party.message.edit.assert_awaited_once()
+        party.message.delete.assert_awaited_once()
+        party.thread.delete.assert_awaited_once()
+        self.assertNotIn(party, event.parties)
         self.assertEqual(party.membersNum(), 0)
+
+    async def test_guest_only_party_is_deleted_and_requests_and_alliance_are_closed(self):
+        event, _, context = fixture()
+        owner = member(1)
+        party = attach_messages(LightParty(1, [Participant(owner, set()), Guest(), Guest(), Guest()], context=context), 101)
+        partner = attach_messages(LightParty(2, [Participant(member(2), set()), Guest(), Guest(), Guest()], context=context), 102)
+        event.parties = [party, partner]
+        await party.addAllianceParty(partner)
+        request = Mock(edit=AsyncMock())
+        party.joins[request] = member(3)
+        await party.removeMember(owner)
+        self.assertEqual(event.parties, [partner])
+        self.assertIsNone(partner.alliance)
+        self.assertFalse(party.joins)
+        request.edit.assert_awaited_once()
+        party.message.delete.assert_awaited_once()
+        party.thread.delete.assert_awaited_once()
+        partner.thread.delete.assert_not_awaited()
+
+    async def test_removing_member_keeps_party_with_another_participant(self):
+        event, _, context = fixture()
+        owner = member(1)
+        party = attach_messages(LightParty(1, [Participant(owner, set()), Participant(member(2), set()), Guest()], context=context))
+        event.parties = [party]
+        await party.removeMember(owner)
+        self.assertEqual(event.parties, [party])
+        party.message.delete.assert_not_awaited()
+        party.thread.delete.assert_not_awaited()
 
     async def test_speed_party_uses_role_capacity_and_handles_empty_slots(self):
         _, _, context = fixture()
