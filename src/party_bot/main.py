@@ -12,6 +12,7 @@ import sys
 
 import discord
 from discord.ext import tasks
+from bot_common.commands import CommandSyncBot
 
 from .commands import register_slash_commands
 from .events.party_event import EventRuntime
@@ -315,7 +316,7 @@ class PartyApplication:
         await handle_raw_reaction(self, payload, remove=True)
 
 
-class PartyBot(discord.Bot):
+class PartyBot(CommandSyncBot):
     async def close(self):
         app = getattr(self, 'application', None)
         if app is not None:
@@ -336,6 +337,7 @@ def create_bot(**options):
     client = PartyBot(intents=intents)
     app = PartyApplication(client, **options)
     client.application = app
+    client.command_guild_ids = lambda: [info['guildID'] for info in json.loads(app.config.read_text(encoding='utf-8'))]
     for handler in (app.on_ready, app.on_raw_reaction_add, app.on_raw_reaction_remove):
         client.event(handler)
     register_slash_commands(client, app)
@@ -343,6 +345,7 @@ def create_bot(**options):
 
 
 def main(argv=None):
+    logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description="DQX パーティBot")
     parser.add_argument("browser_path", nargs="?", help="Chrome実行ファイル（省略可）")
     parser.add_argument("driver_path", nargs="?", help="ChromeDriver実行ファイル（省略可）")

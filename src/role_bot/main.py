@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 import discord
+from bot_common.commands import CommandSyncBot
 
 from .commands import register_commands
 from .views import RoleManageView
@@ -112,9 +113,10 @@ def create_bot(config_path='IDs.json', *, guild_configs=None, cli_args=()):
             guild_configs = json.load(stream)
     intents = discord.Intents.default()
     intents.members = True
-    bot = discord.Bot(intents=intents)
+    bot = CommandSyncBot(intents=intents)
     application = RoleBotApplication(bot, guild_configs, cli_args=cli_args)
     bot.application = application
+    bot.command_guild_ids = lambda: list(application.guild_configs)
     bot.add_listener(application.on_ready, 'on_ready')
     bot.add_listener(application.on_raw_message_delete, 'on_raw_message_delete')
     register_commands(bot, application)
@@ -122,6 +124,7 @@ def create_bot(config_path='IDs.json', *, guild_configs=None, cli_args=()):
 
 
 def main(argv=None):
+    logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description='DQX ロール管理Bot')
     parser.add_argument('--config', default='IDs.json')
     parser.add_argument('--token-file', default='role_token.json')

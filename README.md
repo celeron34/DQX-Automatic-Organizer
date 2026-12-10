@@ -86,6 +86,11 @@ python -m party_bot "C:/path/to/chrome.exe" "C:/path/to/chromedriver.exe"
 
 従来の `python main.py ...` もパーティBotの起動入口として残しています。
 相対パスは起動時の作業ディレクトリを基準にします。
+
+両Botのスラッシュコマンドは、起動時に設定済み・参加済みサーバーへ最新定義を同期します。
+旧版のグローバル登録は削除し、サーバー専用コマンドに統一します。
+同期成功時には `Slash commands synced` とサーバーID・コマンド名を起動ログに出力します。
+同期に失敗した場合はエラーを記録し、30秒後に再試行します。
 募集文・画像は `guilds/<サーバーID>/recruitingMessage/`、履歴は `reactionLog/` を使用します。
 旧フォルダー `recluitingMessage/` も、新フォルダーがない場合に読み込みます。
 募集文・画像は `1.txt`、`1-1.png`、`2.md`、`2.png` のように番号を付けます。

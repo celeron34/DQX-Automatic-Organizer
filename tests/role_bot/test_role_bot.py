@@ -22,7 +22,7 @@ class RoleBotImportTests(unittest.TestCase):
         opened.assert_not_called()
 
     def test_create_bot_is_independent_and_registers_only_role_commands(self):
-        with patch('role_bot.main.discord.Bot') as bot_type:
+        with patch('role_bot.main.CommandSyncBot') as bot_type:
             bot = create_bot(guild_configs=[])
         self.assertIs(bot, bot_type.return_value)
         self.assertEqual({call.kwargs['name'] for call in bot.slash_command.call_args_list},
