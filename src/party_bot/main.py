@@ -45,6 +45,7 @@ class PartyApplication:
         self.auto_schedule_store = AutoScheduleStore(self.data_dir / "auto_schedules.json")
         self.force_names = ForceNameStore(self.data_dir / "force_names.json")
         self._restored_guilds = set()
+        self._commit_reported = False
         self.browser_path = browser_path
         self.driver_path = driver_path
         self.cli_args = list(cli_args)
@@ -205,9 +206,30 @@ class PartyApplication:
     async def on_ready(self):
         async with self._ready_lock:
             await self.fetch()
+            await self.report_commit_hash()
             if not self.loop.is_running():
                 # Let the scheduler handle temporary scraping failures and retry.
                 self.loop.start()
+
+    async def report_commit_hash(self):
+        if self._commit_reported:
+            return
+        self._commit_reported = True
+        try:
+            commit_hash = (await asyncio.to_thread(
+                subprocess.check_output,
+                ['git', '-C', str(Path(__file__).resolve().parent), 'rev-parse', 'HEAD'],
+                text=True, stderr=subprocess.DEVNULL, timeout=5)).strip()
+        except (OSError, subprocess.SubprocessError):
+            logging.warning('Could not read startup commit hash', exc_info=True)
+            return
+        for state in self.states.values():
+            if state.DEV_CH is None:
+                continue
+            try:
+                await state.DEV_CH.send(f'commit hash: {commit_hash}')
+            except Exception:
+                logging.exception('Could not report startup commit hash for guild %s', state.GUILD.id)
 
     async def tick(self):
         results = await asyncio.gather(*(scheduler.tick() for scheduler in self.schedulers.values()), return_exceptions=True)

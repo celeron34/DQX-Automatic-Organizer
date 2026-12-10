@@ -117,8 +117,34 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reconnect_does_not_start_second_loop(self):
         self.app.loop = SimpleNamespace(is_running=Mock(side_effect=[False, True]), start=Mock())
-        await self.app.on_ready()
-        await self.app.on_ready()
+        channel = SimpleNamespace(send=AsyncMock())
+        self.client.get_channel.return_value = channel
+        with patch('party_bot.main.subprocess.check_output', return_value='abc123\n') as git:
+            await self.app.on_ready()
+            await self.app.on_ready()
+        channel.send.assert_awaited_once_with('commit hash: abc123')
+        git.assert_called_once()
+        command = git.call_args.args[0]
+        self.assertEqual(command[0:2], ['git', '-C'])
+        self.assertTrue(Path(command[2]).is_absolute())
+        self.assertEqual(command[3:], ['rev-parse', 'HEAD'])
+        self.app.loop.start.assert_called_once()
+
+    async def test_missing_git_does_not_prevent_startup(self):
+        self.app.loop = SimpleNamespace(is_running=Mock(return_value=False), start=Mock())
+        with patch('party_bot.main.subprocess.check_output', side_effect=FileNotFoundError('git')), self.assertLogs(level='WARNING'):
+            await self.app.on_ready()
+        self.app.loop.start.assert_called_once()
+
+    async def test_commit_post_failure_does_not_skip_other_guild_or_startup(self):
+        first = SimpleNamespace(GUILD=SimpleNamespace(id=1), DEV_CH=SimpleNamespace(send=AsyncMock(side_effect=RuntimeError('forbidden'))))
+        second = SimpleNamespace(GUILD=SimpleNamespace(id=2), DEV_CH=SimpleNamespace(send=AsyncMock()))
+        self.app.states = {1: first, 2: second}
+        self.app.fetch = AsyncMock()
+        self.app.loop = SimpleNamespace(is_running=Mock(return_value=False), start=Mock())
+        with patch('party_bot.main.subprocess.check_output', return_value='abc123\n'), self.assertLogs(level='ERROR'):
+            await self.app.on_ready()
+        second.DEV_CH.send.assert_awaited_once_with('commit hash: abc123')
         self.app.loop.start.assert_called_once()
 
     async def test_reaction_join_routes_only_owning_event(self):
