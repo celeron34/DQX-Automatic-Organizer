@@ -10,8 +10,8 @@ class RoleManageView(discord.ui.View):
     """Persistent buttons for the configured, self-service roles only."""
 
     def __init__(self, roles: dict[str, dict]):
-        if len(roles) > 24:
-            raise ValueError("At most 24 self-service roles can be configured")
+        if len(roles) > 23:
+            raise ValueError("At most 23 self-service roles can be configured")
         super().__init__(timeout=None)
         self.roles = roles
         self.roleEmoji = {info['role']: info['emoji'] for info in roles.values()}
@@ -44,6 +44,17 @@ class RoleManageView(discord.ui.View):
             await interaction.response.send_message('サーバー内で操作してください', ephemeral=True)
             return False
         return True
+
+    @discord.ui.button(label='ロール確認', style=discord.ButtonStyle.gray,
+                       custom_id='role-check-configured')
+    async def check_roles(self, button, interaction):
+        lines = [f"{'✅' if info['role'] in interaction.user.roles else '❌'} {label}："
+                 f"{'あり' if info['role'] in interaction.user.roles else 'なし'}"
+                 for label, info in self.roles.items()]
+        await interaction.response.send_message(
+            embed=discord.Embed(title='ロールの確認',
+                                description='\n'.join(lines) or 'ロールが設定されていません'),
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @discord.ui.button(label='オールクリア', style=discord.ButtonStyle.red,
                        custom_id='role-clear-configured')

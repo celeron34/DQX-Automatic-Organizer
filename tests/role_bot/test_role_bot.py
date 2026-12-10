@@ -86,6 +86,35 @@ class RoleBotTests(unittest.IsolatedAsyncioTestCase):
         await self.press(view, 'オールクリア')
         self.user.remove_roles.assert_awaited_once_with(self.role_b)
 
+    async def test_check_lists_only_configured_roles_privately_without_changing_roles(self):
+        view = self.application.make_view(10)
+        for held, expected in (([self.role_b, self.unrelated], '❌ A：なし\n✅ B：あり'),
+                               ([self.role_a, self.role_b], '✅ A：あり\n✅ B：あり'),
+                               ([], '❌ A：なし\n❌ B：なし')):
+            with self.subTest(held=held):
+                self.user.roles = held
+                await self.press(view, 'ロール確認')
+                response = self.interaction.response.send_message.call_args.kwargs
+                self.assertEqual(response['embed'].description, expected)
+                self.assertTrue(response['ephemeral'])
+        self.user.add_roles.assert_not_awaited()
+        self.user.remove_roles.assert_not_awaited()
+        self.assertTrue(view.is_persistent())
+
+    async def test_check_handles_empty_configuration(self):
+        await self.press(RoleManageView({}), 'ロール確認')
+        self.assertEqual(self.interaction.response.send_message.call_args.kwargs['embed'].description,
+                         'ロールが設定されていません')
+
+    async def test_role_limit_reserves_both_action_buttons(self):
+        roles = {str(i): {'role': Role(i), 'emoji': None} for i in range(23)}
+        view = RoleManageView(roles)
+        self.assertEqual(len(view.children), 25)
+        self.assertTrue(view.is_persistent())
+        roles['extra'] = {'role': Role(24), 'emoji': None}
+        with self.assertRaisesRegex(ValueError, '23'):
+            RoleManageView(roles)
+
     async def test_reconnect_does_not_publish_again(self):
         await self.application.on_ready()
         await self.application.on_ready()
