@@ -319,7 +319,12 @@ class PartyBot(discord.Bot):
     async def close(self):
         app = getattr(self, 'application', None)
         if app is not None:
-            app.loop.cancel()
+            if app._rebooting:
+                # A scheduled reboot runs inside this loop. Cancelling it here
+                # also cancels close() before Discord is disconnected.
+                app.loop.stop()
+            else:
+                app.loop.cancel()
             await asyncio.gather(*(scheduler.close() for scheduler in app.schedulers.values()))
         await super().close()
 

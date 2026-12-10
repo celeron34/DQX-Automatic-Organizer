@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 import subprocess
@@ -224,6 +225,41 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(event.completed)
             popen.assert_called_once()
             self.client.close.assert_awaited_once()
+
+    async def test_scheduled_restart_closes_discord_before_loop_exits(self):
+        bot = create_bot()
+        self.addAsyncCleanup(bot.close)
+        bot.ws = SimpleNamespace(open=True, close=AsyncMock())
+        app = bot.application
+        app.loop.change_interval(seconds=0.01)
+        scheduler = SimpleNamespace(tick=AsyncMock(side_effect=app.reboot_when_idle), close=AsyncMock())
+        app.schedulers[123] = scheduler
+        with patch('party_bot.main.subprocess.Popen') as popen:
+            await asyncio.wait_for(app.loop.start(), timeout=2)
+        popen.assert_called_once()
+        scheduler.close.assert_awaited_once()
+        bot.ws.close.assert_awaited_once_with(code=1000)
+        self.assertTrue(bot.is_closed())
+
+    async def test_normal_close_cancels_running_scheduler_and_disconnects(self):
+        bot = create_bot()
+        self.addAsyncCleanup(bot.close)
+        bot.ws = SimpleNamespace(open=True, close=AsyncMock())
+        app = bot.application
+        started = asyncio.Event()
+
+        async def blocked_tick():
+            started.set()
+            await asyncio.Event().wait()
+
+        app.schedulers[123] = SimpleNamespace(tick=blocked_tick, close=AsyncMock())
+        task = app.loop.start()
+        await asyncio.wait_for(started.wait(), timeout=2)
+        await bot.close()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        bot.ws.close.assert_awaited_once_with(code=1000)
+        self.assertTrue(bot.is_closed())
 
     async def test_tick_restores_presence_without_replaying_start_phase(self):
         await self.app.fetch()
