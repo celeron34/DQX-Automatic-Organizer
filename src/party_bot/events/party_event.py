@@ -109,7 +109,8 @@ async def _process_phase(runtime, event, phase, now):
     elif phase is EventPhase.FORMATION:
         await _form_parties(runtime, event, now)
     elif phase is EventPhase.START:
-        await runtime.client.change_presence(activity=discord.CustomActivity(name=f"Hunting:{event.title} {event.starts_at:%H時}"))
+        # The application reconciles presence across all guilds after each tick.
+        pass
     elif phase is EventPhase.FINISH:
         member_sum = sum(party.membersNum() for party in event.parties or [])
         await guild.PARTY_LOG.send(f"{event.starts_at:%y/%m/%d %H:%M} {event.title} 最終参加数 {member_sum}")

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from party_bot.events.definition import EventDefinition, EventInstance
+from party_bot.events.definition import EventDefinition, EventInstance, EventPhase
 from party_bot.main import PartyApplication, create_bot
 from party_bot.services.defense_schedule import now_jst
 from party_bot.services.defense_schedule import DefenseScheduleEntry
@@ -33,7 +33,8 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
             role.name = f'role{role.id}'
         self.guild = SimpleNamespace(id=123, get_role=lambda key: self.roles.get(key))
         self.client = SimpleNamespace(get_guild=lambda key: self.guild, get_channel=Mock(),
-                                      get_emoji=lambda key: f'emoji{key}', user=object())
+                                      get_emoji=lambda key: f'emoji{key}', user=object(),
+                                      change_presence=AsyncMock(), close=AsyncMock())
         self.app = PartyApplication(self.client, config=self.config, data_dir=self.directory,
                                     selections=self.directory / 'schedules.json')
 
@@ -171,6 +172,76 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
             await self.app.reboot(context)
         popen.assert_not_called()
         self.assertIs(self.app.reboot_request, context.channel)
+
+    async def test_presence_clears_after_event_finishes(self):
+        await self.app.fetch()
+        now = now_jst()
+        event = self.app.states[123].add_event(EventDefinition(title='hunt', starts_at=now))
+        event.processed_phases.add(EventPhase.START)
+        with patch('party_bot.main.now_jst', return_value=now):
+            await self.app.update_presence()
+            self.assertEqual(self.client.change_presence.call_args.kwargs['activity'].name, 'Hunting:hunt ' + now.strftime('%H時'))
+            event.completed = True
+            await self.app.update_presence()
+            self.client.change_presence.assert_awaited_with(activity=None)
+            await self.app.update_presence()
+        self.assertEqual(self.client.change_presence.await_count, 2)
+
+    async def test_presence_tracks_overlapping_guilds_and_expired_events(self):
+        await self.app.fetch()
+        now = now_jst()
+        first = self.app.states[123].add_event(EventDefinition(title='first', starts_at=now-timedelta(minutes=10)))
+        second = EventInstance(EventDefinition(title='second', starts_at=now))
+        self.app.states[999] = SimpleNamespace(events=[second])
+        for event in (first, second):
+            event.processed_phases.add(EventPhase.START)
+        with patch('party_bot.main.now_jst', return_value=now):
+            await self.app.update_presence()
+            self.assertTrue(self.client.change_presence.call_args.kwargs['activity'].name.startswith('Hunting:second '))
+            second.completed = True
+            await self.app.update_presence()
+            self.assertTrue(self.client.change_presence.call_args.kwargs['activity'].name.startswith('Hunting:first '))
+        with patch('party_bot.main.now_jst', return_value=first.ends_at):
+            await self.app.update_presence()
+        self.client.change_presence.assert_awaited_with(activity=None)
+
+    async def test_restart_during_recruitment_waits_then_reboots_on_finish(self):
+        await self.app.fetch()
+        state = self.app.states[123]
+        state.PARTY_LOG = SimpleNamespace(send=AsyncMock())
+        now = now_jst()
+        event = state.add_event(EventDefinition(title='hunt', starts_at=now+timedelta(minutes=20)))
+        event.processed_phases.add(EventPhase.RECRUITING)
+        context = SimpleNamespace(channel=SimpleNamespace(send=AsyncMock()), respond=AsyncMock())
+        scheduler = self.app.schedulers[123]
+        scheduler.last_refresh = now
+        with patch('party_bot.main.now_jst', return_value=now), patch('party_bot.main.subprocess.Popen') as popen:
+            await self.app.reboot(context)
+            popen.assert_not_called()
+            context.respond.assert_awaited_once_with('進行中の全イベントが終了してから再起動します')
+            with patch('party_bot.main.now_jst', return_value=event.ends_at):
+                await scheduler.tick(event.ends_at)
+            self.assertTrue(event.completed)
+            popen.assert_called_once()
+            self.client.close.assert_awaited_once()
+
+    async def test_tick_restores_presence_without_replaying_start_phase(self):
+        await self.app.fetch()
+        now = now_jst()
+        event = self.app.states[123].add_event(EventDefinition(title='restored', starts_at=now))
+        event.processed_phases.update(phase for phase in EventPhase if phase is not EventPhase.FINISH)
+        self.app.schedulers[123].last_refresh = now
+        with patch('party_bot.main.now_jst', return_value=now):
+            await self.app.tick()
+        self.assertTrue(self.client.change_presence.call_args.kwargs['activity'].name.startswith('Hunting:restored '))
+
+    async def test_presence_failure_retries_on_next_tick(self):
+        self.client.change_presence.side_effect = [RuntimeError('disconnected'), None]
+        with self.assertLogs(level='ERROR'):
+            await self.app.tick()
+        await self.app.tick()
+        self.assertEqual(self.client.change_presence.await_count, 2)
+        self.client.change_presence.assert_awaited_with(activity=None)
 
     async def test_real_bot_registers_commands_without_role_management(self):
         bot = create_bot()

@@ -58,6 +58,7 @@ class PartyApplication:
         self._schedule_lock = asyncio.Lock()
         self._ready_lock = asyncio.Lock()
         self._rebooting = False
+        self._presence_name = ...
         self.loop = tasks.loop(seconds=30)(self.tick)
 
     async def get_schedule(self):
@@ -205,6 +206,7 @@ class PartyApplication:
 
     async def on_ready(self):
         async with self._ready_lock:
+            self._presence_name = ...
             await self.fetch()
             await self.report_commit_hash()
             if not self.loop.is_running():
@@ -236,6 +238,22 @@ class PartyApplication:
         for result in results:
             if isinstance(result, Exception):
                 logging.error("Scheduler failed", exc_info=(type(result), result, result.__traceback__))
+        if not self._rebooting:
+            try:
+                await self.update_presence()
+            except Exception:
+                logging.exception('Could not update presence; retrying next tick')
+
+    async def update_presence(self):
+        now = now_jst()
+        active = [event for state in self.states.values() for event in state.events
+                  if not event.completed and event.starts_at <= now < event.ends_at
+                  and EventPhase.START in event.processed_phases]
+        event = max(active, key=lambda event: (event.starts_at, event.event_id), default=None)
+        name = f"Hunting:{event.title} {event.starts_at:%H時}" if event else None
+        if name != self._presence_name:
+            await self.client.change_presence(activity=discord.CustomActivity(name=name) if name else None)
+            self._presence_name = name
 
     def view_context(self, state, event=None):
         return ViewContext(
