@@ -169,7 +169,16 @@ def register_slash_commands(client, app):
                 names[force_id] = name.strip()
             app.force_names.save(state.GUILD.id, names)
             state.force_names = names
-            await ctx.respond(f"{force_id}: {force_label(force_id, names)} を保存しました。今後新しく生成する自動募集に反映します。",
+            now = now_jst()
+            for event in state.events:
+                state.update_auto_definition(event, now)
+            try:
+                app.save_events()
+            except OSError:
+                logging.exception('Force names saved, but recruitment instances could not be saved')
+                await event_error(ctx, "兵団表示名は保存しましたが、募集情報の保存に失敗しました。保存先を確認し /f-timetable を再実行してください")
+                return
+            await ctx.respond(f"{force_id}: {force_label(force_id, names)} を保存し、募集開始前の自動募集名を更新しました。",
                               ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         except ValueError as error:
             await event_error(ctx, error)
@@ -591,7 +600,7 @@ def register_slash_commands(client, app):
             logging.exception('Could not save event cancellation')
             await event_error(ctx, "取消を保存できなかったため、イベントは停止していません。保存先を確認してください")
 
-    @client.slash_command(name="f-timetable", description="選択中の兵団の開催予定を更新")
+    @client.slash_command(name="f-timetable", description="時刻表を再取得し、募集開始前の自動募集インスタンスに最新設定を反映")
     @discord.default_permissions(manage_guild=True)
     async def timetable(ctx: discord.ApplicationContext):
         state = await state_for(ctx, operator=True)
@@ -599,9 +608,15 @@ def register_slash_commands(client, app):
             return
         await ctx.defer(ephemeral=True)
         app.schedule_loaded_at = None
-        await app.schedulers[state.GUILD.id].refresh()
+        try:
+            await app.schedulers[state.GUILD.id].refresh()
+        except Exception:
+            logging.exception('Could not refresh automatic recruitment instances')
+            await event_error(ctx, "募集情報の更新に失敗しました。しばらくしてから /f-timetable を再実行してください")
+            return
         lines = [f"{e.starts_at:%m/%d %H:%M} {e.title}" for e in state.events if not e.completed][:25]
-        await ctx.respond(**message_box("開催予定を更新しました\n" + ("\n".join(lines) or "対象の予定はありません")))
+        await ctx.respond(**message_box("開催予定・募集インスタンス情報を更新しました\n" + ("\n".join(lines) or "対象の予定はありません")),
+                          ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @client.slash_command(name="f-restart", description="全イベント終了後にパーティBotを再起動")
     @discord.default_permissions(manage_guild=True)

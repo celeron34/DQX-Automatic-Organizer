@@ -1,9 +1,11 @@
 from types import SimpleNamespace
 import asyncio
+import json
 from datetime import timedelta
 import unittest
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
+from tests import message_text
 from . import test_event_management
 from party_bot.events.definition import EventPhase
 from party_bot.services.defense_schedule import DefenseScheduleEntry
@@ -170,6 +172,82 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.events, [live])
         self.assertEqual(state.selected_force_ids, set())
         self.assertFalse(self.app.auto_schedule_store.get(123).enabled)
+
+    async def test_auto_settings_immediately_update_and_persist_existing_instances(self):
+        command, ctx = await self.command('f-auto-schedule')
+        await command.callback(ctx, force_ids='2')
+        state = self.app.states[123]
+        entries = [DefenseScheduleEntry(self.now + timedelta(hours=3 + i), 2, False) for i in range(4)]
+        state.sync_schedule(entries, self.now)
+        self.app.schedule_entries = entries
+        future, live, edited, due = state.events
+        live.recruiting_message = self.message(55)
+        edited.schedule_override = True
+        due.definition.recruit_before = 525600
+        original_definitions = [event.definition for event in (live, edited, due)]
+        identity = future.event_id, future.color
+        self.app.formation_templates.save(123, FormationTemplate('変更用', {10: 3}, 6))
+        with patch('party_bot.main.now_jst', return_value=self.now):
+            await command.callback(ctx, template='変更用', recruit_before=90, remind_before=45, end_after=120)
+        self.assertEqual((future.event_id, future.color), identity)
+        self.assertEqual(future.definition.formation, {10: 3})
+        self.assertEqual(future.definition.light_party_limit, 6)
+        self.assertEqual(future.recruit_at, future.starts_at - timedelta(minutes=90))
+        self.assertEqual(future.remind_at, future.starts_at - timedelta(minutes=45))
+        self.assertEqual(future.ends_at, future.starts_at + timedelta(minutes=120))
+        for event, definition in zip((live, edited, due), original_definitions):
+            self.assertIs(event.definition, definition)
+        saved = json.loads(self.app.event_store.path.read_text(encoding='utf-8'))['123']
+        self.assertEqual(next(item for item in saved if item['id'] == future.event_id)['formation'], {'10': 3})
+
+    async def test_auto_dialog_updates_instances_and_adds_cached_force_slots(self):
+        command, ctx = await self.command('f-auto-schedule')
+        await command.callback(ctx, force_ids='2')
+        state = self.app.states[123]
+        self.app.schedule_entries = [DefenseScheduleEntry(self.now + timedelta(hours=3), 2, False),
+                                     DefenseScheduleEntry(self.now + timedelta(hours=4), 3, False)]
+        state.sync_schedule(self.app.schedule_entries, self.now)
+        original, = state.events
+        await command.callback(ctx)
+        view = ctx.respond.call_args.kwargs['view']
+        view.settings.force_ids = [2, 3]
+        view.settings.recruit_before = 90
+        await self.button(view, 'この内容で保存', self.interaction())
+        self.assertEqual(len(state.events), 2)
+        self.assertIs(state.events[0], original)
+        self.assertTrue(all(event.definition.recruit_before == 90 for event in state.events))
+
+    async def test_timetable_refreshes_instances_with_latest_settings(self):
+        command, ctx = await self.command('f-auto-schedule')
+        await command.callback(ctx, force_ids='2')
+        state = self.app.states[123]
+        entries = [DefenseScheduleEntry(self.now + timedelta(hours=3), 2, False)]
+        state.sync_schedule(entries, self.now)
+        original, = state.events
+        command, ctx = await self.command('f-timetable')
+        # fetch() reloads saved settings; simulate a stale instance after that reload.
+        original.definition.recruit_before = 30
+        state.auto_definition.recruit_before = 90
+        state.force_names = {2: '手動更新後の兵団名'}
+        with patch.object(self.app, 'get_schedule', new_callable=AsyncMock, return_value=entries):
+            self.app.schedulers[123].get_schedule = self.app.get_schedule
+            await command.callback(ctx)
+        ctx.defer.assert_awaited_once_with(ephemeral=True)
+        self.assertIs(state.events[0], original)
+        self.assertEqual(original.definition.recruit_before, 90)
+        self.assertEqual(original.title, '手動更新後の兵団名')
+        self.assertIn('募集インスタンス情報を更新', message_text(ctx.respond.call_args))
+
+    async def test_timetable_reports_refresh_failure_and_requires_operator(self):
+        command, ctx = await self.command('f-timetable')
+        ctx.author.guild_permissions.manage_guild = False
+        await command.callback(ctx)
+        ctx.defer.assert_not_awaited()
+        ctx.author.guild_permissions.manage_guild = True
+        with patch.object(self.app.schedulers[123], 'refresh', side_effect=RuntimeError('unavailable')):
+            with self.assertLogs(level='ERROR'):
+                await command.callback(ctx)
+        self.assertIn('更新に失敗', ctx.respond.call_args.args[0])
 
     async def test_auto_dialog_and_saved_settings_take_precedence_over_ids_file(self):
         command, ctx = await self.command('f-auto-schedule')

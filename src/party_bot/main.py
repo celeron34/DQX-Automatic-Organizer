@@ -190,12 +190,16 @@ class PartyApplication:
         now = now_jst()
         retained = [event for event in state.events if not event.scheduled or event.completed or event.is_live
                     or now >= event.recruit_at or event.definition.force_id in state.selected_force_ids]
-        if len(retained) != len(state.events):
-            state.events[:] = retained
-            try:
+        state.events[:] = retained
+        for event in retained:
+            state.update_auto_definition(event, now)
+        try:
+            if self.schedule_entries:
+                state.sync_schedule(self.schedule_entries, now)
+            else:
                 self.save_events()
-            except OSError:
-                logging.exception('Automatic settings saved, but event history could not be updated')
+        except OSError:
+            logging.exception('Automatic settings saved, but event history could not be updated')
 
     def save_events(self):
         self.event_store.save(self.states)

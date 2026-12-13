@@ -29,7 +29,7 @@ class GuildStateTests(unittest.TestCase):
         self.assertEqual({event.definition.force_id for event in self.guild.events}, {2, 3})
         self.assertEqual(len({event.event_id for event in self.guild.events}), 2)
 
-    def test_force_names_apply_to_new_slots_only(self):
+    def test_force_names_update_existing_future_slots_on_refresh(self):
         starts_at = self.now + timedelta(hours=1)
         self.guild.selected_force_ids = {None, 3, 4}
         self.guild.force_names = {0: '全兵団カスタム', 3: 'テスト兵団'}
@@ -42,7 +42,7 @@ class GuildStateTests(unittest.TestCase):
         self.guild.force_names[3] = '変更後'
         self.guild.sync_schedule(entries + [DefenseScheduleEntry(starts_at + timedelta(hours=1), 3, False)], self.now)
         self.assertEqual([event.title for event in self.guild.events if event.definition.force_id == 3],
-                         ['テスト兵団', '変更後'])
+                         ['変更後', '変更後'])
 
     def test_refresh_preserves_live_and_manual_events_and_reuses_future_slot(self):
         self.guild.selected_force_ids = {None}

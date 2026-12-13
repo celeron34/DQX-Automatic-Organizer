@@ -77,6 +77,7 @@ class Guild:
             selected[key] = existing.get(key) or EventInstance(
                 definition,
                 scheduled=True, persistent=True, schedule_starts_at=entry.datetime, checkpoint=self.checkpoint)
+            self.update_auto_definition(selected[key], now)
             if key not in existing:
                 self.assign_event_color(selected[key], others=selected.values())
         retained = [event for event in self.events
@@ -89,3 +90,18 @@ class Guild:
         retained.extend(event for event in selected.values() if event.event_id not in retained_ids)
         self.events[:] = sorted(retained, key=lambda event: (event.starts_at, event.event_id))
         self.checkpoint()
+
+    def update_auto_definition(self, event, now):
+        """Apply automatic settings while preserving started and individually edited events."""
+        if (not event.scheduled or event.completed
+                or event.is_live or event.schedule_override or now >= event.recruit_at):
+            return
+        event.definition = replace(event.definition, title=force_label(event.definition.force_id, self.force_names))
+        defaults = self.auto_definition
+        if defaults is None:
+            return
+        event.definition = replace(
+            event.definition,
+            formation=dict(defaults.formation) if defaults.formation is not None else None,
+            recruit_before=defaults.recruit_before, remind_before=defaults.remind_before,
+            end_after=defaults.end_after, light_party_limit=defaults.light_party_limit)
