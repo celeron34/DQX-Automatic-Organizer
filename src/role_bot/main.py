@@ -12,11 +12,17 @@ import sys
 
 import discord
 from bot_common.commands import CommandSyncBot
+from bot_common.messages import message_box
 
 from .commands import register_commands
 from .views import RoleManageView
 
 SETTINGS_CONTENT = '## 追加・削除したいロールをタップ\n-# role-bot:settings'
+SETTINGS_MARKER = '-# role-bot:settings'
+
+
+def settings_payload():
+    return {**message_box('追加・削除したいロールをタップ'), 'content': SETTINGS_MARKER}
 
 
 class RoleBotApplication:
@@ -69,16 +75,16 @@ class RoleBotApplication:
             if message is None:
                 # Restore ownership after a process restart without touching other bots.
                 async for candidate in channel.history(limit=100):
-                    if candidate.author.id == self.bot.user.id and candidate.content == SETTINGS_CONTENT:
+                    if candidate.author.id == self.bot.user.id and candidate.content in (SETTINGS_CONTENT, SETTINGS_MARKER):
                         message = candidate
                         break
             if message is not None:
                 try:
-                    await message.edit(content=SETTINGS_CONTENT, view=view)
+                    await message.edit(**settings_payload(), view=view)
                 except discord.NotFound:
                     message = None
             if message is None:
-                message = await channel.send(SETTINGS_CONTENT, view=view)
+                message = await channel.send(**settings_payload(), view=view)
             old_view = self.views.get(guild_id)
             if old_view is not None:
                 old_view.stop()

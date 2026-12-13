@@ -7,6 +7,7 @@ import logging
 from typing import Union
 
 import discord
+from bot_common.messages import message_box
 from .events.definition import EventDefinition
 from .services.defense_schedule import now_jst
 from .services.settings import force_label
@@ -107,7 +108,7 @@ def register_slash_commands(client, app):
             settings.force_ids = sorted(0 if value is None else value for value in state.selected_force_ids)
         if all(v is None for v in (enabled, force_ids, refresh_hours, template, recruit_before, remind_before, end_after, light_party_limit)):
             view = AutoSetupView(state, ctx.author.id, settings, lambda value: app.configure_auto(state, value))
-            await ctx.respond(view.render(), view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            await ctx.respond(**view.payload(), view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             return
         try:
             if force_ids is not None:
@@ -121,7 +122,7 @@ def register_slash_commands(client, app):
             if light_party_limit is not None:
                 settings.light_party_limit = light_party_limit or None
             app.configure_auto(state, settings)
-            await ctx.respond(AutoSetupView(state, ctx.author.id, settings, None).render().replace('（保存するまで反映されません）', '（保存済み）'),
+            await ctx.respond(**message_box(AutoSetupView(state, ctx.author.id, settings, None).render().replace('（保存するまで反映されません）', '（保存済み）')),
                               ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         except ValueError as error:
             await event_error(ctx, error)
@@ -156,10 +157,10 @@ def register_slash_commands(client, app):
                 chunk = ''
                 for line in text.splitlines():
                     if len(chunk) + len(line) + 1 > 1900:
-                        await ctx.respond(chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                        await ctx.respond(**message_box(chunk), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                         chunk = ''
                     chunk += line + '\n'
-                await ctx.respond(chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                await ctx.respond(**message_box(chunk), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 return
             names = dict(state.force_names)
             if delete:
@@ -191,10 +192,10 @@ def register_slash_commands(client, app):
         chunk = ''
         for line in lines:
             if len(chunk) + len(line) + 1 > 1900:
-                await ctx.respond(chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                await ctx.respond(**message_box(chunk), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 chunk = ''
             chunk += line + '\n'
-        await ctx.respond(chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await ctx.respond(**message_box(chunk), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @client.slash_command(name="f-forces", description="兵団ID・開催予定・自動募集の選択状態を表示")
     async def forces(ctx: discord.ApplicationContext):
@@ -213,7 +214,7 @@ def register_slash_commands(client, app):
         for force_id, starts_at in upcoming.items():
             selected = "選択中" if force_id in state.selected_force_ids else "未選択"
             lines.append(f"{0 if force_id is None else force_id}: {force_label(force_id, state.force_names)} / {starts_at:%m/%d %H:%M} / {selected}")
-        await ctx.respond("\n".join(lines)[:1900], allowed_mentions=discord.AllowedMentions.none())
+        await ctx.respond(**message_box("\n".join(lines)[:1900]), allowed_mentions=discord.AllowedMentions.none())
 
     @client.slash_command(name="f-force", description="自動募集する兵団を追加・解除（0は全兵団）")
     @discord.default_permissions(manage_guild=True)
@@ -286,7 +287,7 @@ def register_slash_commands(client, app):
                     validate_event(state, draft, selected_channel)
                     return app.create_event(state, replace(draft, formation=dict(draft.formation)))
                 view = EventSetupView(app, state, ctx.author.id, definition, validate_event, save)
-                await ctx.respond(view.render(), view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                await ctx.respond(**view.payload(), view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 return
             validate_event(state, definition, channel)
             event = app.create_event(state, definition)
@@ -349,7 +350,7 @@ def register_slash_commands(client, app):
                     role = state.GUILD.get_role(role_id)
                     roles.append(f"{role.name if role else '削除済みロール'}×{count}")
                 lines.append(f"{name} / 小規模定員 {template.light_party_limit}人\n" + ", ".join(roles)[:300])
-            await ctx.respond("\n".join(lines) if names else "編成テンプレートはありません", ephemeral=True,
+            await ctx.respond(**message_box("\n".join(lines) if names else "編成テンプレートはありません"), ephemeral=True,
                               allowed_mentions=discord.AllowedMentions.none())
         except ValueError as error:
             await event_error(ctx, error)
@@ -389,8 +390,9 @@ def register_slash_commands(client, app):
         if not 1 <= page <= pages:
             await event_error(ctx, f"ページは1〜{pages}を指定してください")
             return
-        lines = [f"イベント {page}/{pages}ページ（日本時間）"]
+        embeds = []
         for event in items[(page - 1) * page_size:page * page_size]:
+            lines = [f"イベント {page}/{pages}ページ（日本時間）"] if not embeds else []
             status = ("取消済み" if event.cancelled else "終了" if event.completed else
                       "停止中" if event.failed_phase else "進行中" if event.is_live else "予定")
             channel_id = (getattr(event.created_channel, "id", None)
@@ -412,7 +414,8 @@ def register_slash_commands(client, app):
                 lines.append("編成: 設定したロールが見つかりません")
             if event.error:
                 lines.append(f"理由: {event.error[:150]}")
-        await ctx.respond("\n".join(lines) if items else "イベントはありません", ephemeral=True,
+            embeds.extend(message_box("\n".join(lines), event=event)["embeds"])
+        await ctx.respond(content=None, embeds=embeds or message_box("イベントはありません")["embeds"], ephemeral=True,
                           allowed_mentions=discord.AllowedMentions.none())
 
     @client.slash_command(name="f-event-edit", description="募集開始前のイベントを編集して保存")
@@ -454,8 +457,8 @@ def register_slash_commands(client, app):
                                 raise
                     return event
                 draft = replace(event.definition, formation={r.id: info.count for r, info in event.roles(state).items()})
-                view = EventSetupView(app, state, ctx.author.id, draft, validate_event, save)
-                await ctx.respond(view.render(), view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                view = EventSetupView(app, state, ctx.author.id, draft, validate_event, save, event=event)
+                await ctx.respond(**view.payload(), view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
                 return
             async with event.lock:
                 async with event.interaction_lock:
@@ -569,7 +572,7 @@ def register_slash_commands(client, app):
                     failures = 0
                     if event.recruiting_message:
                         try:
-                            await event.recruiting_message.edit(content=f"【取消済み】{event.title}", view=None,
+                            await event.recruiting_message.edit(**message_box(f"【取消済み】{event.title}", event=event), view=None,
                                                                 allowed_mentions=discord.AllowedMentions.none())
                         except discord.HTTPException:
                             failures += 1
@@ -598,7 +601,7 @@ def register_slash_commands(client, app):
         app.schedule_loaded_at = None
         await app.schedulers[state.GUILD.id].refresh()
         lines = [f"{e.starts_at:%m/%d %H:%M} {e.title}" for e in state.events if not e.completed][:25]
-        await ctx.respond("開催予定を更新しました\n" + ("\n".join(lines) or "対象の予定はありません"))
+        await ctx.respond(**message_box("開催予定を更新しました\n" + ("\n".join(lines) or "対象の予定はありません")))
 
     @client.slash_command(name="f-restart", description="全イベント終了後にパーティBotを再起動")
     @discord.default_permissions(manage_guild=True)

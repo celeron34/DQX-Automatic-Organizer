@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import datetime
 import logging
 import discord
+from bot_common.messages import DEFAULT_COLOR, message_box
 
 
 class SetupModal(discord.ui.Modal):
@@ -19,7 +20,7 @@ class SetupModal(discord.ui.Modal):
             return
         try:
             self.apply([item.value or '' for item in self.children])
-            await interaction.response.edit_message(content=self.owner.render(), view=self.owner)
+            await interaction.response.edit_message(**self.owner.payload(), view=self.owner)
         except (ValueError, OSError) as error:
             await interaction.response.send_message(str(error), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
@@ -29,6 +30,10 @@ class SetupView(discord.ui.View):
         super().__init__(timeout=600, disable_on_timeout=True)
         self.user_id, self.guild_id, self.finished = user_id, guild_id, False
         self.saving = False
+        self.color = DEFAULT_COLOR
+
+    def payload(self):
+        return message_box(self.render(), color=self.color)
 
     async def interaction_check(self, interaction):
         if self.saving:
@@ -57,7 +62,7 @@ class SetupView(discord.ui.View):
             return
         self.finished = True
         self.stop()
-        await interaction.edit_original_response(content=message, view=None, allowed_mentions=discord.AllowedMentions.none())
+        await interaction.edit_original_response(**message_box(message, color=self.color), view=None, allowed_mentions=discord.AllowedMentions.none())
 
     @discord.ui.button(label='中止', style=discord.ButtonStyle.gray, row=4)
     async def cancel(self, button, interaction):
@@ -65,14 +70,15 @@ class SetupView(discord.ui.View):
             return
         self.finished = True
         self.stop()
-        await interaction.response.edit_message(content='設定を中止しました。', view=None)
+        await interaction.response.edit_message(**message_box('設定を中止しました。', color=self.color), view=None)
 
 
 class EventSetupView(SetupView):
-    def __init__(self, app, state, user_id, definition, validate, save):
+    def __init__(self, app, state, user_id, definition, validate, save, *, event=None):
         super().__init__(user_id, state.GUILD.id)
         self.app, self.state, self.definition = app, state, replace(definition, formation=dict(definition.formation or {}))
         self.validate, self.save = validate, save
+        self.color = event.color if event is not None else DEFAULT_COLOR
         self.template_page = 0
         self._template_select = discord.ui.Select(placeholder='編成テンプレートを選ぶ', row=1)
         self._template_select.callback = self.choose_template
@@ -154,14 +160,14 @@ class EventSetupView(SetupView):
             if any(self.state.GUILD.get_role(role_id) is None for role_id in formation):
                 raise ValueError('削除済みロールがあります。テンプレートを更新してください')
             self.apply_draft(replace(self.definition, formation=formation, light_party_limit=limit))
-            await interaction.response.edit_message(content=self.render(), view=self)
+            await interaction.response.edit_message(**self.payload(), view=self)
         except (ValueError, OSError) as error:
             await interaction.response.send_message(str(error), ephemeral=True)
 
     async def choose_channel(self, interaction):
         channel_id = self._channels.values[0].id if self._channels.values else None
         self.definition = replace(self.definition, channel_id=channel_id)
-        await interaction.response.edit_message(content=self.render(), view=self)
+        await interaction.response.edit_message(**self.payload(), view=self)
 
     async def choose_role(self, interaction):
         role = self._roles.values[0]
@@ -188,6 +194,7 @@ class EventSetupView(SetupView):
     async def commit(self, button, interaction):
         async def save():
             event = await self.save(self.definition)
+            self.color = event.color
             return f'`{event.event_id[:8]}` {event.title} を保存しました。'
         await self.persist(interaction, save)
 
@@ -233,7 +240,7 @@ class AutoSetupView(SetupView):
     @discord.ui.button(label='有効／無効を切替', style=discord.ButtonStyle.gray, row=0)
     async def toggle(self, button, interaction):
         self.settings = replace(self.settings, enabled=not self.settings.enabled)
-        await interaction.response.edit_message(content=self.render(), view=self)
+        await interaction.response.edit_message(**self.payload(), view=self)
 
     @discord.ui.button(label='この内容で保存', style=discord.ButtonStyle.success, row=4)
     async def commit(self, button, interaction):

@@ -79,6 +79,7 @@ class PartyApplication:
         configs = json.loads(self.config.read_text(encoding="utf-8"))
         selections = load_selections(self.selections_path)
         saved_events = self.event_store.load()
+        colors_changed = False
         for info in configs:
             guild_id = info["guildID"]
             if self.client.get_guild(guild_id) is None:
@@ -136,6 +137,8 @@ class PartyApplication:
             if guild_id not in self._restored_guilds:
                 for data in saved_events.get(str(guild_id), []):
                     event = decode(data)
+                    state.assign_event_color(event)
+                    colors_changed |= data.get("color") != event.color
                     state.events.append(event)
                     if event.ends_at <= now_jst():
                         event.completed = True
@@ -162,6 +165,9 @@ class PartyApplication:
                     logging.exception('Invalid automatic schedule settings in guild %s', guild_id)
             else:
                 state.auto_settings = AutoScheduleSettings(force_ids=sorted(0 if v is None else v for v in state.selected_force_ids))
+
+        if colors_changed:
+            self.save_events()
 
     def configure_auto(self, state, settings, *, persist=True):
         settings.validate()

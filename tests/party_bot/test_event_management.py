@@ -1,3 +1,4 @@
+from tests import message_text
 import json
 import unittest
 from datetime import datetime, timedelta
@@ -61,10 +62,12 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         event = await self.create(recruitment_text='参加者 {count}人', channel=self.channels[9],
                                   end_after=120)
         event_id = event.event_id
+        color = event.color
         restored, = await self.restart()
         await self.app.fetch()
         self.assertEqual(len(self.app.states[123].events), 1)
         self.assertEqual(restored.event_id, event_id)
+        self.assertEqual(restored.color, color)
         self.assertEqual(restored.definition.recruitment_text, '参加者 {count}人')
         self.assertEqual(restored.definition.channel_id, 9)
         self.assertEqual(restored.ends_at, datetime(2030, 1, 2, 23))
@@ -94,7 +97,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         event = await self.create()
         edit, ctx = await self.command('f-event-edit')
         await edit.callback(ctx, event_id=event.event_id[:8])
-        self.assertIn('イベント設定', ctx.respond.call_args.args[0])
+        self.assertIn('イベント設定', message_text(ctx.respond.call_args))
         self.assertIn('view', ctx.respond.call_args.kwargs)
         event.processed_phases.add(EventPhase.RECRUITING)
         await edit.callback(ctx, event_id=event.event_id[:8], title='不可')
@@ -106,7 +109,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         runtime = self.app.schedulers[123].runtime
         await advance_event(runtime, event, event.starts_at - timedelta(minutes=20))
         self.assertIsNone(event.error)
-        self.assertIn('専用募集 0人', self.channels[9].send.call_args.kwargs['content'])
+        self.assertIn('専用募集 0人', message_text(self.channels[9].send.call_args))
         self.channels[1].send.assert_not_awaited()
         self.channels[9].fetch_message.return_value = event.recruiting_message
         restored, = await self.restart()
@@ -143,22 +146,22 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(restored.created_channel, self.channels[9])
         runtime = self.app.schedulers[123].runtime
         await advance_event(runtime, restored, restored.remind_at)
-        self.assertIn('開始', self.channels[9].send.call_args.args[0])
+        self.assertIn('開始', message_text(self.channels[9].send.call_args))
         self.guild.chunk = AsyncMock()
         await advance_event(runtime, restored, restored.formation_at)
         self.assertIsNone(restored.error)
-        self.assertIn('編成が完了', self.channels[9].send.call_args.args[0])
+        self.assertIn('編成が完了', message_text(self.channels[9].send.call_args))
         category.create_text_channel.assert_awaited_once()
         listing, ctx = await self.command('f-events')
         await listing.callback(ctx)
-        self.assertIn('<#9>', ctx.respond.call_args.args[0])
+        self.assertIn('<#9>', message_text(ctx.respond.call_args))
 
     async def test_category_requires_channel_management_permission(self):
         command, ctx = await self.command('f-formation')
         await command.callback(ctx, title='周回', starts_at='2030-01-02 21:00',
                                channel=self.category(manage_channels=False))
         self.assertEqual(self.app.states[123].events, [])
-        self.assertIn('チャンネル管理', ctx.respond.call_args.args[0])
+        self.assertIn('チャンネル管理', message_text(ctx.respond.call_args))
 
     async def test_category_creation_failure_stops_without_posting_or_retry(self):
         category = self.category()
@@ -187,7 +190,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(restored.cancelled)
         listing, ctx = await self.command('f-events')
         await listing.callback(ctx, include_finished=True)
-        self.assertIn('取消済み', ctx.respond.call_args.args[0])
+        self.assertIn('取消済み', message_text(ctx.respond.call_args))
 
     async def test_cancel_save_failure_keeps_event_running(self):
         event = await self.create()
@@ -327,7 +330,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
                              DefenseScheduleEntry(self.now + timedelta(hours=3), 2, False)], self.now)
         self.assertEqual(len(state.events), 1)
         self.assertIsNone(state.events[0].definition.force_id)
-        self.assertIn('force_ids', ctx.respond.call_args.args[0])
+        self.assertIn('force_ids', message_text(ctx.respond.call_args))
 
     async def test_mutation_checkpoint_and_unavailable_guild_records_survive_save(self):
         event = await self.create()
@@ -343,8 +346,8 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
             await self.create()
         listing, ctx = await self.command('f-events')
         await listing.callback(ctx, page=2)
-        self.assertIn('2/2', ctx.respond.call_args.args[0])
-        self.assertLessEqual(len(ctx.respond.call_args.args[0]), 2000)
+        self.assertIn('2/2', message_text(ctx.respond.call_args))
+        self.assertLessEqual(len(message_text(ctx.respond.call_args)), 2000)
         event = self.app.states[123].events[0]
         for name, kwargs in [('f-events', {}), ('f-event-edit', {'event_id': event.event_id, 'title': '不可'}),
                              ('f-event-cancel', {'event_id': event.event_id}),
@@ -352,7 +355,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
             command, ctx = await self.command(name)
             ctx.author.guild_permissions.manage_guild = False
             await command.callback(ctx, **kwargs)
-            self.assertIn('管理権限', ctx.respond.call_args.args[0])
+            self.assertIn('管理権限', message_text(ctx.respond.call_args))
         self.assertEqual(event.title, '周回')
         self.assertFalse(event.completed)
 
@@ -433,8 +436,8 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         await advance_event(runtime, event, event.remind_at)
         await advance_event(runtime, event, event.remind_at + timedelta(seconds=1))
         self.assertEqual(self.channels[1].send.await_count, 2)
-        self.assertIn('開始 01/02 21:00', self.channels[1].send.call_args.args[0])
-        self.assertIn('編成 20:50', self.channels[1].send.call_args.args[0])
+        self.assertIn('開始 01/02 21:00', message_text(self.channels[1].send.call_args))
+        self.assertIn('編成 20:50', message_text(self.channels[1].send.call_args))
 
     async def test_reminder_defaults_to_disabled_and_can_be_enabled_then_removed(self):
         event = await self.create()
@@ -467,7 +470,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         with patch('party_bot.commands.now_jst', return_value=event.starts_at - timedelta(minutes=60)):
             await edit.callback(ctx, event_id=event.event_id, title='不可')
         self.assertEqual(event.title, '周回')
-        self.assertIn('募集開始前', ctx.respond.call_args.args[0])
+        self.assertIn('募集開始前', message_text(ctx.respond.call_args))
         event.definition.recruit_before = 20
         with patch('party_bot.commands.now_jst', return_value=event.starts_at - timedelta(minutes=25)):
             await edit.callback(ctx, event_id=event.event_id, title='変更可')
@@ -520,7 +523,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(next(e for e in restored if e.event_id == event.event_id).definition.light_party_limit, 6)
         listing, ctx = await self.command('f-events')
         await listing.callback(ctx)
-        self.assertIn('定員: 6人', ctx.respond.call_args.args[0])
+        self.assertIn('定員: 6人', message_text(ctx.respond.call_args))
 
     async def test_invalid_light_capacity_is_rejected_without_creating_or_changing_events(self):
         create, ctx = await self.command('f-formation')
@@ -595,7 +598,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
             await handle_reaction(self.app, reaction, self.client.user, remove=True)
         message.remove_reaction.assert_awaited_once_with(state.RECRUITING_EMOJI, self.client.user)
         self.assertEqual(event.recruiting_members, [user])
-        self.assertIn('1', message.edit.call_args.kwargs['content'])
+        self.assertIn('1', message_text(message.edit.call_args))
 
     async def test_accepted_party_join_request_removes_bot_reaction(self):
         from party_bot.ui.reactions import handle_reaction
@@ -662,8 +665,8 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.definition.formation, {10: 1})
         listing, ctx = await self.command('f-templates')
         await listing.callback(ctx)
-        self.assertIn('標準編成', ctx.respond.call_args.args[0])
-        self.assertIn('定員 4人', ctx.respond.call_args.args[0])
+        self.assertIn('標準編成', message_text(ctx.respond.call_args))
+        self.assertIn('定員 4人', message_text(ctx.respond.call_args))
 
     async def test_templates_are_guild_scoped_and_deleted_roles_block_creation(self):
         from party_bot.services.formation_templates import FormationTemplate
@@ -677,7 +680,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await choices(SimpleNamespace(interaction=SimpleNamespace(guild=self.guild), value='')), [])
         self.app.formation_templates.save(123, FormationTemplate('削除済み', {999: 1}))
         await create.callback(ctx, title='不可', starts_at='2030-01-02 21:00', template='削除済み')
-        self.assertIn('ロールが見つかりません', ctx.respond.call_args.args[0])
+        self.assertIn('ロールが見つかりません', message_text(ctx.respond.call_args))
         self.assertEqual(self.app.states[123].events, [])
 
     async def test_template_write_failure_preserves_existing_template(self):
@@ -698,7 +701,20 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
             command, ctx = await self.command(command_name)
             ctx.author.guild_permissions.manage_guild = False
             await command.callback(ctx, **args)
-            self.assertIn('管理権限', ctx.respond.call_args.args[0])
+            self.assertIn('管理権限', message_text(ctx.respond.call_args))
         save, ctx = await self.command('f-template-save')
         await save.callback(ctx, name=' ')
         self.assertEqual(self.app.formation_templates.names(123), [])
+
+    async def test_legacy_event_color_is_saved_on_restore_and_survives_another_restart(self):
+        event = await self.create()
+        path = self.app.event_store.path
+        data = json.loads(path.read_text(encoding='utf-8'))
+        del data['123'][0]['color']
+        path.write_text(json.dumps(data), encoding='utf-8')
+        restored, = await self.restart()
+        color = restored.color
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['123'][0]['color'], color)
+        again, = await self.restart()
+        self.assertEqual(again.event_id, event.event_id)
+        self.assertEqual(again.color, color)

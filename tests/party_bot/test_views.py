@@ -195,7 +195,9 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
         guild.RECRUIT_LOG_CH.send.assert_awaited_with(f'{prefix} :green_square: user1\n現在の参加者: user1')
         self.assertEqual(event.recruiting_members, [action.user])
         self.assertEqual(other.recruiting_members, [])
-        action.message.edit.assert_awaited_with(content='参加数 1')
+        self.assertEqual(action.message.edit.await_args.kwargs['embeds'][0].description, '参加数 1')
+        self.assertEqual(action.message.edit.await_args.kwargs['embeds'][0].color.value, event.color)
+        self.assertIsNone(action.message.edit.await_args.kwargs['content'])
         with patch('party_bot.ui.views.now_jst', return_value=now):
             await press(view, '辞退', action)
         guild.RECRUIT_LOG_CH.send.assert_awaited_with(f'{prefix} :red_square: user1\n現在の参加者:')

@@ -1,3 +1,4 @@
+from tests import message_text
 import asyncio
 import json
 from pathlib import Path
@@ -80,8 +81,8 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
                 event = state.add_event(EventDefinition(title='test', starts_at=now + timedelta(minutes=30)))
                 await advance_event(self.app.schedulers[123].runtime, event, now)
                 self.assertIsNone(event.error)
-                self.assertIn(expected, state.PARTY_CH.send.call_args.kwargs['content'])
-                self.assertNotIn('{hour}', state.PARTY_CH.send.call_args.kwargs['content'])
+                self.assertIn(expected, message_text(state.PARTY_CH.send.call_args))
+                self.assertNotIn('{hour}', message_text(state.PARTY_CH.send.call_args))
                 message.add_reaction.assert_awaited_once_with(state.RECRUITING_EMOJI)
 
     async def test_new_guild_schedules_nothing_until_forces_are_selected(self):
@@ -317,7 +318,7 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.selected_force_ids, set())
         state.sync_schedule([], now=datetime(2030, 1, 1, 12))
         self.assertEqual(state.events, [event])
-        self.assertIn('2030-01-02 21:00', ctx.respond.call_args.args[0])
+        self.assertIn('2030-01-02 21:00', message_text(ctx.respond.call_args))
         self.assertTrue(ctx.respond.call_args.kwargs['ephemeral'])
 
     async def test_formation_can_start_recruiting_immediately(self):
@@ -334,7 +335,7 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         state.PARTY_CH = SimpleNamespace(send=AsyncMock(return_value=message))
         await advance_event(self.app.schedulers[123].runtime, event, now)
         self.assertIsNone(event.error)
-        self.assertIn('周回募集', state.PARTY_CH.send.call_args.kwargs['content'])
+        self.assertIn('周回募集', message_text(state.PARTY_CH.send.call_args))
         message.add_reaction.assert_awaited_once_with(state.RECRUITING_EMOJI)
 
     async def test_formation_rejects_invalid_settings_without_creating_events(self):

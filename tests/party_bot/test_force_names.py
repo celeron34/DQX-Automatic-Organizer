@@ -1,3 +1,4 @@
+from tests import message_text
 import unittest
 import tempfile
 from pathlib import Path
@@ -39,7 +40,7 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
         await command.callback(ctx, force_id=3, name='  テスト兵団  ')
         self.assertEqual(self.app.states[123].force_names, {3: 'テスト兵団'})
         await command.callback(ctx)
-        self.assertIn('3: テスト兵団', ctx.respond.call_args.args[0])
+        self.assertIn('3: テスト兵団', message_text(ctx.respond.call_args))
         self.assertEqual(ForceNameStore(self.directory / 'force_names.json').get(999), {})
         await self.restart()
         self.assertEqual(self.app.states[123].force_names, {3: 'テスト兵団'})
@@ -78,7 +79,7 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.app.states[123].force_names, {})
         ctx.author.guild_permissions.manage_guild = False
         await command.callback(ctx, force_id=3, name='不可')
-        self.assertIn('サーバー管理権限', ctx.respond.call_args.args[0])
+        self.assertIn('サーバー管理権限', message_text(ctx.respond.call_args))
         self.assertFalse((self.directory / 'force_names.json').exists())
 
     async def test_failed_save_keeps_previous_mapping(self):
@@ -98,7 +99,7 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.app, 'get_schedule', return_value=[
                 DefenseScheduleEntry(self.now + timedelta(hours=2), 3, False)]):
             await command.callback(ctx)
-        self.assertIn('3: テスト兵団', ctx.respond.call_args.args[0])
+        self.assertIn('3: テスト兵団', message_text(ctx.respond.call_args))
 
     async def test_schedule_list_shows_all_cached_slots_without_fetching(self):
         command, ctx = await self.command('f-schedule-list')
@@ -113,7 +114,7 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.app, 'get_schedule') as fetch:
             await command.callback(ctx)
         fetch.assert_not_called()
-        text = ctx.respond.call_args.args[0]
+        text = message_text(ctx.respond.call_args)
         self.assertIn('2030-01-01 11:00 / 3 / テスト兵団', text)
         self.assertIn('2030-01-01 13:00 / 4 / 兵団ID 4', text)
         self.assertIn('2030-01-01 14:00 / 0 / 全兵団カスタム', text)
@@ -128,12 +129,12 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
     async def test_schedule_list_empty_and_large_cache(self):
         command, ctx = await self.command('f-schedule-list')
         await command.callback(ctx)
-        self.assertIn('取得済みの時刻表はありません', ctx.respond.call_args.args[0])
+        self.assertIn('取得済みの時刻表はありません', message_text(ctx.respond.call_args))
         ctx.respond.reset_mock()
         self.app.schedule_entries = [DefenseScheduleEntry(self.now + timedelta(hours=i), 3, False)
                                      for i in range(120)]
         await command.callback(ctx)
-        messages = [call.args[0] for call in ctx.respond.call_args_list]
+        messages = [message_text(call) for call in ctx.respond.call_args_list]
         self.assertGreater(len(messages), 1)
         self.assertTrue(all(len(message) <= 1900 for message in messages))
         rows = ''.join(messages).splitlines()[1:]

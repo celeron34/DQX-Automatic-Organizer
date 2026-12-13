@@ -6,6 +6,7 @@ from party_bot.parties.models import LightParty
 from party_bot.services.defense_schedule import now_jst
 from party_bot.support_utils import recruitMessageReplace
 from .views import DummyApproveView
+from bot_common.messages import message_box
 
 
 def search_party(message, parties):
@@ -86,7 +87,7 @@ async def handle_reaction(app, reaction, user, *, remove=False, received_at=None
                     for message, member in list(party.joins.items()):
                         if user == member:
                             del party.joins[message]
-                            await message.edit(content=f'{user.display_name} が参加取り下げ', view=DummyApproveView())
+                            await message.edit(**message_box(f'{user.display_name} が参加取り下げ', event=event), view=DummyApproveView())
                 return
             if guild.MEMBER_ROLE not in user.roles or not (set(user.roles) & event.roles(guild).keys()):
                 await reaction.message.remove_reaction(reaction.emoji, user)
@@ -121,7 +122,7 @@ async def handle_reaction(app, reaction, user, *, remove=False, received_at=None
             event.recruiting_members.append(user)
             await remove_bot_reaction()
         text = event.recruitment_template
-        await reaction.message.edit(content=recruitMessageReplace(text, event.starts_at, len(event.recruiting_members)))
+        await reaction.message.edit(**message_box(recruitMessageReplace(text, event.starts_at, len(event.recruiting_members)), event=event))
         marker = ':red_square:' if remove else ':green_square:'
         log = received_at.strftime('[%y-%m-%d %H:%M:%S.%f]') + f' {marker} {user.display_name} '
         if not remove and guild.LITE_PARTY_ROLE in user.roles:

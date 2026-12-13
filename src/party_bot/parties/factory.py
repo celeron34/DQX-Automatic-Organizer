@@ -2,6 +2,7 @@
 from .formation import speedFormation, randomFormation
 from .models import Participant, LightParty, SpeedParty
 from ..support_utils import party_thread_name
+from bot_common.messages import message_box
 
 
 class PartyFactory:
@@ -39,7 +40,7 @@ class PartyFactory:
         number = max((p.number for p in event.parties), default=0) + 1
         member = Participant(user, set(user.roles) & event.roles(self.guild).keys())
         party = LightParty(number, [member], free=free, context=self.party_context(event))
-        party.message = await event.channel(self.guild).send(party.getPartyMessage(event.roles(self.guild)))
+        party.message = await event.channel(self.guild).send(**message_box(party.getPartyMessage(event.roles(self.guild)), event=event, notify=True))
         party.thread = await party.message.create_thread(name=party_thread_name(event.title, 'Party', number), auto_archive_duration=60)
         party.threadControlMessage = await party.thread.send(view=PartyView(
             context=self.view_context(event),

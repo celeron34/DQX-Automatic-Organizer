@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import json
 from pathlib import Path
 
-from ..events.definition import EventDefinition, EventInstance, EventPhase
+from ..events.definition import EventDefinition, EventInstance, EventPhase, random_event_color
 from ..parties.models import Guest, Participant, LightParty, SpeedParty
 
 
@@ -16,7 +16,7 @@ def message_ref(message):
 def snapshot(event):
     if getattr(event, "recovery_snapshot", None) and not event.completed:
         data = dict(event.recovery_snapshot)
-        data.update(error=event.error, failed_phase=event.failed_phase.value)
+        data.update(error=event.error, failed_phase=event.failed_phase.value, color=event.color)
         return data
     definition = event.definition
     def player(member):
@@ -39,7 +39,7 @@ def snapshot(event):
                 data.update(kind="speed", members={str(role.id): [player(p) for p in members]
                                                    for role, members in party.members.items()})
             parties.append(data)
-    return {"id": event.event_id, "title": definition.title,
+    return {"id": event.event_id, "title": definition.title, "color": event.color,
             "starts_at": event.starts_at.isoformat(),
             "recruit_before": definition.recruit_before, "remind_before": definition.remind_before,
             "end_after": definition.end_after,
@@ -72,6 +72,7 @@ def decode(data):
         force_id=data.get("force_id"),
         formation={int(role): count for role, count in data["formation"].items()} if data.get("formation") is not None else None),
         event_id=data["id"], persistent=True, completed=data.get("completed", False),
+        color=data["color"] if type(data.get("color")) is int and 0 < data["color"] <= 0xFFFFFF else random_event_color(),
         scheduled=data.get("scheduled", False),
         schedule_override=data.get("schedule_override", False),
         schedule_starts_at=datetime.fromisoformat(data["schedule_starts_at"]) if data.get("schedule_starts_at") else None,

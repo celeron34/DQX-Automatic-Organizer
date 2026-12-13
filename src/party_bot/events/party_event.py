@@ -10,6 +10,7 @@ import discord
 
 from .definition import EventInstance, EventPhase
 from ..support_utils import party_thread_name
+from bot_common.messages import message_box
 
 
 def now_jst():
@@ -98,14 +99,14 @@ async def _process_phase(runtime, event, phase, now):
         # configuration refreshes and other concurrently recruiting events.
         event.recruitment_template = f"## {event.title}\n{template}"
         for item in items[:-1]:
-            await channel.send(runtime.recruit_message_replace(item.text, event.starts_at), files=item.imgs)
+            await channel.send(**message_box(runtime.recruit_message_replace(item.text, event.starts_at), event=event, notify=True), files=item.imgs)
         event.recruiting_message = await channel.send(
-            content=runtime.recruit_message_replace(event.recruitment_template, event.starts_at),
+            **message_box(runtime.recruit_message_replace(event.recruitment_template, event.starts_at), event=event, notify=True),
             files=items[-1].imgs if items else [])
         await event.recruiting_message.add_reaction(guild.RECRUITING_EMOJI)
     elif phase is EventPhase.REMINDER:
         if event.recruiting_message is not None:
-            await channel.send(f"{event.title} 開始 {event.starts_at:%m/%d %H:%M} / 編成 {event.formation_at:%H:%M}（日本時間） {event.recruiting_message.jump_url}")
+            await channel.send(**message_box(f"{event.title} 開始 {event.starts_at:%m/%d %H:%M} / 編成 {event.formation_at:%H:%M}（日本時間） {event.recruiting_message.jump_url}", event=event))
     elif phase is EventPhase.FORMATION:
         await _form_parties(runtime, event, now)
     elif phase is EventPhase.START:
@@ -143,10 +144,10 @@ async def _form_parties(runtime, event, now):
     event.parties.extend(runtime.create_light_parties(light_participants, len(event.parties), event))
     duration = max(0, (event.ends_at - now).total_seconds())
     event.formation_message = await channel.send(
-        f"## {event.starts_at:%H:%M} {event.title} のパーティ編成が完了しました\n参加者は ___**サーバー3**___ へ\n原則、一番上がリーダーです",
+        **message_box(f"## {event.starts_at:%H:%M} {event.title} のパーティ編成が完了しました\n参加者は ___**サーバー3**___ へ\n原則、一番上がリーダーです", event=event),
         view=runtime.formation_top_view(event=event, duration=duration))
     for party in event.parties:
-        party.message = await channel.send(party.getPartyMessage(event.roles(guild)))
+        party.message = await channel.send(**message_box(party.getPartyMessage(event.roles(guild)), event=event, notify=True))
     for party in event.parties:
         name = "FullParty" if isinstance(party, runtime.speed_party_type) else "LiteParty"
         party.thread = await party.message.create_thread(name=party_thread_name(event.title, name, party.number), auto_archive_duration=60)

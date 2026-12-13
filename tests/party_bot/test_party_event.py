@@ -46,6 +46,20 @@ class EventRuntimeTests(unittest.IsolatedAsyncioTestCase):
             speed_party_type=FakeSpeedParty, light_party_type=type("FakeLightParty", (), {}),
             log_directory=Path(self.temp.name))
 
+    async def test_recruitment_reminder_and_formation_share_event_color(self):
+        event = self.guild.add_event(EventDefinition(
+            title='周回募集', starts_at=self.now + timedelta(minutes=30), remind_before=15))
+        self.runtime.create_speed_parties.return_value = [FakeSpeedParty()]
+        for at in (event.recruit_at, event.remind_at, event.formation_at):
+            await advance_event(self.runtime, event, at)
+        self.assertIsNone(event.error)
+        calls = self.guild.PARTY_CH.send.await_args_list
+        self.assertEqual(len(calls), 4)
+        for call in calls:
+            self.assertEqual(call.kwargs['embeds'][0].color.value, event.color)
+        self.assertIn('view', calls[2].kwargs)
+        self.message.add_reaction.assert_awaited_once_with(self.guild.RECRUITING_EMOJI)
+
     async def test_category_formation_creates_party_thread_in_new_text_channel(self):
         category = Mock(spec=discord.CategoryChannel)
         channel = Mock(spec=discord.TextChannel)

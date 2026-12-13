@@ -6,6 +6,7 @@ from typing import Any, Awaitable, Callable
 from time import monotonic
 
 import discord
+from bot_common.messages import message_box
 
 from party_bot.services.defense_schedule import now_jst
 
@@ -288,7 +289,7 @@ class RecruitView(EventView):
 
     async def update_recruitment(self, interaction, *, remove=False):
         event = self.context.event
-        await interaction.message.edit(content=self.context.format_recruit_message(self.msg, event.starts_at, len(event.recruiting_members)))
+        await interaction.message.edit(**message_box(self.context.format_recruit_message(self.msg, event.starts_at, len(event.recruiting_members)), event=event))
         marker = ':red_square:' if remove else ':green_square:'
         log = now_jst().strftime('[%y-%m-%d %H:%M]') + f' {marker} {interaction.user.display_name}\n現在の参加者:'
         log += ''.join(f' {member.display_name}' for member in event.recruiting_members)

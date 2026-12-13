@@ -44,8 +44,15 @@ class Guild:
         if not definition.is_configured:
             raise ValueError("An event needs a title and start time")
         event = EventInstance(definition)
+        self.assign_event_color(event)
         self.events.append(event)
         return event
+
+    def assign_event_color(self, event, *, others=()):
+        """Reserve an exact RGB value among this guild's unfinished events."""
+        used = {other.color for other in (*self.events, *others) if other is not event and not other.completed}
+        while event.color in used:
+            event.color = event.color % 0xFFFFFF + 1
 
     def sync_schedule(self, entries, now=None):
         """Refresh selected future slots without replacing live/manual instances."""
@@ -70,6 +77,8 @@ class Guild:
             selected[key] = existing.get(key) or EventInstance(
                 definition,
                 scheduled=True, persistent=True, schedule_starts_at=entry.datetime, checkpoint=self.checkpoint)
+            if key not in existing:
+                self.assign_event_color(selected[key], others=selected.values())
         retained = [event for event in self.events
                     if event.persistent and (not event.scheduled or event.completed
                                             or event.schedule_override and event.definition.force_id in self.selected_force_ids)

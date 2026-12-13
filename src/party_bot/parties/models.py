@@ -5,6 +5,8 @@ from typing import Any, Callable
 
 import discord
 
+from bot_common.messages import message_box
+
 
 @dataclass(frozen=True)
 class PartyContext:
@@ -91,7 +93,7 @@ class LightParty(Party):
         await party.sendAllianceInfo()
         for allied in (self, party):
             if allied.message:
-                await allied.message.edit(content=allied.getPartyMessage(self.context.roles))
+                await allied.message.edit(**message_box(allied.getPartyMessage(self.context.roles), event=self.context.event))
         return True
 
     async def leaveAllianceParty(self):
@@ -102,9 +104,9 @@ class LightParty(Party):
         partner.alliance = None
         for party, previous in ((self, partner), (partner, self)):
             if party.thread:
-                await party.thread.send(f'@everyone\n## パーティ:{previous.number} の同盟を解除')
+                await party.thread.send(**message_box(f'@everyone\n## パーティ:{previous.number} の同盟を解除', event=self.context.event, notify=True))
             if party.message:
-                await party.message.edit(content=party.getPartyMessage(self.context.roles))
+                await party.message.edit(**message_box(party.getPartyMessage(self.context.roles), event=self.context.event))
         # Only consider parties owned by this event.
         await partner.allianceCheck(self.context.event.parties or [])
 
@@ -115,7 +117,7 @@ class LightParty(Party):
         link = partner.message.jump_url if partner.message else ''
         msg = f'@everyone\n## [パーティ:{partner.number}]({link}) と同盟'
         msg += ''.join(f'\n- {member.display_name}' for member in partner.members)
-        await self.thread.send(msg)
+        await self.thread.send(**message_box(msg, event=self.context.event, notify=True))
 
     async def allianceCheck(self, parties):
         if self.membersNum() == self.limit and self.alliance is None:
@@ -149,7 +151,7 @@ class LightParty(Party):
             roles = set(member.roles) & set(self.context.roles)
             return await self.joinMember(Participant(member, roles))
         request = await self.thread.send(
-            f'@everyone {member.display_name} から加入申請',
+            **message_box(f'@everyone {member.display_name} から加入申請', event=self.context.event, notify=True),
             view=self.context.approve_view(duration=600),
         )
         self.joins[request] = member
@@ -167,7 +169,7 @@ class LightParty(Party):
                     if party.message:
                         await party.message.remove_reaction(self.context.guild.RECRUITING_EMOJI, member)
                     await message.edit(
-                        content=f'{member.display_name} の参加申請を終了しました',
+                        **message_box(f'{member.display_name} の参加申請を終了しました', event=self.context.event),
                         view=self.context.dummy_approve_view(),
                     )
         return True
@@ -187,14 +189,14 @@ class LightParty(Party):
         if self.thread is not None:
             if isinstance(participant, Participant):
                 await self.thread.add_user(participant.user)
-            await self.thread.send(f'{participant.display_name} が加入\n{self.getPartyMessage(self.context.roles)}')
+            await self.thread.send(**message_box(f'{participant.display_name} が加入\n{self.getPartyMessage(self.context.roles)}', event=self.context.event, notify=True))
         await self.allianceCheck(self.context.event.parties or [])
         if self.membersNum() == self.limit:
             await self.removeJoinRequest(self)
             if self.message:
                 await self.message.clear_reaction(self.context.guild.RECRUITING_EMOJI)
         if self.message:
-            await self.message.edit(content=self.getPartyMessage(self.context.roles))
+            await self.message.edit(**message_box(self.getPartyMessage(self.context.roles), event=self.context.event))
         return True
 
     async def removeMember(self, member):
@@ -207,11 +209,11 @@ class LightParty(Party):
             await self.delete()
             return True
         if self.thread:
-            await self.thread.send(f'{participant.display_name} が離脱\n{self.getPartyMessage(self.context.roles)}')
+            await self.thread.send(**message_box(f'{participant.display_name} が離脱\n{self.getPartyMessage(self.context.roles)}', event=self.context.event, notify=True))
         if self.alliance and self.membersNum() < self.limit:
             await self.leaveAllianceParty()
         if self.message:
-            await self.message.edit(content=self.getPartyMessage(self.context.roles))
+            await self.message.edit(**message_box(self.getPartyMessage(self.context.roles), event=self.context.event))
             await self.message.add_reaction(self.context.guild.RECRUITING_EMOJI)
         return True
 

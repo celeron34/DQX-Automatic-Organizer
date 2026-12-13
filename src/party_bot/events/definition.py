@@ -7,8 +7,14 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any
 import asyncio
+from secrets import randbelow
 from uuid import uuid4
 from contextlib import asynccontextmanager
+
+
+def random_event_color():
+    """Avoid very dark RGB channels so event accents remain visible."""
+    return ((64 + randbelow(192)) << 16) | ((64 + randbelow(192)) << 8) | (64 + randbelow(192))
 
 
 class EventPhase(Enum):
@@ -109,6 +115,7 @@ class EventInstance:
     processed_phases: set[EventPhase] = field(default_factory=set)
     recruitment_template: str = ""
     event_id: str = field(default_factory=lambda: uuid4().hex)
+    color: int = field(default_factory=random_event_color)
     scheduled: bool = False
     completed: bool = False
     failed_phase: EventPhase | None = None
