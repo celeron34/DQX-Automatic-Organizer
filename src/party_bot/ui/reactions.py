@@ -122,4 +122,10 @@ async def handle_reaction(app, reaction, user, *, remove=False, received_at=None
             await remove_bot_reaction()
         text = event.recruitment_template
         await reaction.message.edit(content=recruitMessageReplace(text, event.starts_at, len(event.recruiting_members)))
-        await guild.RECRUIT_LOG_CH.send(f'{event.definition.title} {user.display_name}：' + ('辞退' if remove else '参加'))
+        marker = ':red_square:' if remove else ':green_square:'
+        log = received_at.strftime('[%y-%m-%d %H:%M:%S.%f]') + f' {marker} {user.display_name} '
+        if not remove and guild.LITE_PARTY_ROLE in user.roles:
+            log += str(guild.LIGHTPARTY_EMOJI)
+        roles = event.roles(guild)
+        log += ''.join(str(roles[role].emoji) for role in user.roles if role in roles)
+        await guild.RECRUIT_LOG_CH.send(log)

@@ -55,6 +55,27 @@ class RegressionTests(unittest.IsolatedAsyncioTestCase):
         await self.app.on_raw_reaction_add(replace_payload(payload, user_id=999))
         self.guild.fetch_member.assert_not_awaited()
 
+    async def test_reaction_logs_keep_legacy_format(self):
+        event = await self.create()
+        message = self.message(55, 1)
+        message.guild = self.guild
+        event.recruiting_message = message
+        event.recruitment_template = '募集 {count}'
+        state = self.app.states[123]
+        payload = SimpleNamespace(guild_id=123, channel_id=1, message_id=55, user_id=100,
+                                  member=self.member, emoji=state.RECRUITING_EMOJI)
+        received_at = event.recruit_at.replace(second=12, microsecond=345678)
+        prefix = received_at.strftime('[%y-%m-%d %H:%M:%S.%f]')
+        for light in (False, True):
+            with self.subTest(light=light):
+                self.member.roles = [self.roles[20], self.roles[10]] + ([self.roles[60]] if light else [])
+                with patch('party_bot.ui.reactions.now_jst', return_value=received_at):
+                    await self.app.on_raw_reaction_add(payload)
+                    state.RECRUIT_LOG_CH.send.assert_awaited_with(
+                        f'{prefix} :green_square: 参加者 ' + ('emoji3' if light else '') + 'emoji10')
+                    await self.app.on_raw_reaction_remove(payload)
+                    state.RECRUIT_LOG_CH.send.assert_awaited_with(f'{prefix} :red_square: 参加者 emoji10')
+
     async def test_raw_party_requests_route_after_formation(self):
         from party_bot.parties.models import LightParty
 

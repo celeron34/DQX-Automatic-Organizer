@@ -2,7 +2,7 @@ import asyncio
 import unittest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from party_bot.events.definition import EventDefinition, EventInstance
 from party_bot.parties.models import Guest, LightParty, Participant, PartyContext, SpeedParty
@@ -182,17 +182,23 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('終了', action.response.send_message.await_args.args[0])
 
     async def test_recruitment_members_are_independent_and_close_at_formation(self):
-        event, _, context, _ = fixture()
+        event, guild, context, _ = fixture()
         other, _, _, _ = fixture()
         event.parties = None
         other.parties = None
         action = interaction(user(1), message=Mock(edit=AsyncMock(), remove_reaction=AsyncMock()))
         view = views.RecruitView('参加数 {count}', context=context)
-        await press(view, '参加', action)
+        now = now_jst()
+        prefix = now.strftime('[%y-%m-%d %H:%M]')
+        with patch('party_bot.ui.views.now_jst', return_value=now):
+            await press(view, '参加', action)
+        guild.RECRUIT_LOG_CH.send.assert_awaited_with(f'{prefix} :green_square: user1\n現在の参加者: user1')
         self.assertEqual(event.recruiting_members, [action.user])
         self.assertEqual(other.recruiting_members, [])
         action.message.edit.assert_awaited_with(content='参加数 1')
-        await press(view, '辞退', action)
+        with patch('party_bot.ui.views.now_jst', return_value=now):
+            await press(view, '辞退', action)
+        guild.RECRUIT_LOG_CH.send.assert_awaited_with(f'{prefix} :red_square: user1\n現在の参加者:')
         self.assertEqual(event.recruiting_members, [])
         event.parties = []
         await press(view, '参加', action)

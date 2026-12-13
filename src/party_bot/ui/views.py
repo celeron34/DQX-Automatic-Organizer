@@ -284,13 +284,15 @@ class RecruitView(EventView):
                 members.remove(interaction.user)
                 await interaction.message.remove_reaction(self.context.guild.RECRUITING_EMOJI, interaction.user)
             await interaction.response.send_message('辞退を受け付けました', ephemeral=True, delete_after=10)
-            await self.update_recruitment(interaction)
+            await self.update_recruitment(interaction, remove=True)
 
-    async def update_recruitment(self, interaction):
+    async def update_recruitment(self, interaction, *, remove=False):
         event = self.context.event
         await interaction.message.edit(content=self.context.format_recruit_message(self.msg, event.starts_at, len(event.recruiting_members)))
-        await self.context.guild.RECRUIT_LOG_CH.send(
-            f'{event.starts_at:%Y-%m-%d %H:%M} 現在の参加数: {len(event.recruiting_members)}')
+        marker = ':red_square:' if remove else ':green_square:'
+        log = now_jst().strftime('[%y-%m-%d %H:%M]') + f' {marker} {interaction.user.display_name}\n現在の参加者:'
+        log += ''.join(f' {member.display_name}' for member in event.recruiting_members)
+        await self.context.guild.RECRUIT_LOG_CH.send(log)
 
 
 class RebootView(discord.ui.View):
