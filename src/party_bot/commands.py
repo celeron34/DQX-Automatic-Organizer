@@ -671,7 +671,7 @@ def register_slash_commands(client, app):
         await ctx.defer(ephemeral=True)
         output = io.StringIO(newline="")
         writer = csv.writer(output)
-        target_roles = [r for r in [state.LITE_PARTY_ROLE, *state.ROLES] if r is not None]
+        target_roles = [r for r in [state.LIGHT_PARTY_ROLE, *state.ROLES] if r is not None]
         writer.writerow(["ユーザーID", "ユーザー名", "表示名"] + ([r.name for r in target_roles] if roles else ["加入時期"]))
         async for member in ctx.guild.fetch_members():
             if member.bot:

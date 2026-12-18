@@ -97,7 +97,9 @@ async def _process_phase(runtime, event, phase, now):
             template = items[-1].text if items else "{hour}時の参加者を募集します。参加者: {count}人"
         # Keep the exact template for subsequent count edits, independently of
         # configuration refreshes and other concurrently recruiting events.
-        event.recruitment_template = f"## {event.title}\n{template}"
+        event.recruitment_template = (
+            f"## {event.title}\n{event.formation_at:%m/%d %H:%M}\n{template}"
+        )
         for item in items[:-1]:
             await channel.send(**message_box(runtime.recruit_message_replace(item.text, event.starts_at), event=event, notify=True), files=item.imgs)
         event.recruiting_message = await channel.send(
@@ -140,7 +142,7 @@ async def _form_parties(runtime, event, now):
     participants.sort(key=lambda participant: not bool(priority_roles & set(participant.user.roles)))
     all_participants = list(participants)
     event.parties = list(runtime.create_speed_parties(participants, event))
-    light_participants = [p for p in participants if guild.LITE_PARTY_ROLE in p.user.roles]
+    light_participants = [p for p in participants if guild.LIGHT_PARTY_ROLE in p.user.roles]
     event.parties.extend(runtime.create_light_parties(light_participants, len(event.parties), event))
     duration = max(0, (event.ends_at - now).total_seconds())
     event.formation_message = await channel.send(
@@ -149,7 +151,7 @@ async def _form_parties(runtime, event, now):
     for party in event.parties:
         party.message = await channel.send(**message_box(party.getPartyMessage(event.roles(guild)), event=event, notify=True))
     for party in event.parties:
-        name = "FullParty" if isinstance(party, runtime.speed_party_type) else "LiteParty"
+        name = "FullParty" if isinstance(party, runtime.speed_party_type) else "LightParty"
         party.thread = await party.message.create_thread(name=party_thread_name(event.title, name, party.number), auto_archive_duration=60)
         if isinstance(party, runtime.light_party_type):
             if party.membersNum() < party.limit:
@@ -164,6 +166,6 @@ async def _form_parties(runtime, event, now):
         writer = csv.writer(stream)
         for participant in all_participants:
             writer.writerow([event.starts_at.strftime("%y-%m-%d-%H"), participant.id,
-                             "l" if guild.LITE_PARTY_ROLE in participant.user.roles else "h"])
+                             "l" if guild.LIGHT_PARTY_ROLE in participant.user.roles else "h"])
     await guild.PARTY_LOG.send(f"{event.starts_at:%y/%m/%d %H:%M} {event.title} 初期編成参加数 {len(all_participants)}")
     event.recruiting_members.clear()

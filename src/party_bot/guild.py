@@ -35,7 +35,7 @@ class Guild:
         self.PRIORITY_ROLE:discord.Role = None # フルパーティ動的参加優先権ロール
         self.STATIC_PRIORITY_ROLE:discord.Role = None # 静的参加優先権ロール
         self.MASTER_ROLE:discord.Role = None # マスターロール
-        self.LITE_PARTY_ROLE:discord.Role = None # ライトパーティロール
+        self.LIGHT_PARTY_ROLE:discord.Role = None # ライトパーティロール
 
         self.ROLES:dict[discord.Role, RoleInfo] = None
 

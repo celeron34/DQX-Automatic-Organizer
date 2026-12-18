@@ -125,7 +125,7 @@ async def handle_reaction(app, reaction, user, *, remove=False, received_at=None
         await reaction.message.edit(**message_box(recruitMessageReplace(text, event.starts_at, len(event.recruiting_members)), event=event))
         marker = ':red_square:' if remove else ':green_square:'
         log = received_at.strftime('[%y-%m-%d %H:%M:%S.%f]') + f' {marker} {user.display_name} '
-        if not remove and guild.LITE_PARTY_ROLE in user.roles:
+        if not remove and guild.LIGHT_PARTY_ROLE in user.roles:
             log += str(guild.LIGHTPARTY_EMOJI)
         roles = event.roles(guild)
         log += ''.join(str(roles[role].emoji) for role in user.roles if role in roles)

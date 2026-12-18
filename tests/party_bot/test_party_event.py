@@ -27,7 +27,7 @@ class EventRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.guild = Guild(1, SimpleNamespace(get_guild=lambda _: server))
         self.guild.ROLES = {"healer": object()}
         self.guild.MEMBER_ROLE = "member"
-        self.guild.LITE_PARTY_ROLE = "lite"
+        self.guild.LIGHT_PARTY_ROLE = "light"
         self.guild.RECRUITING_EMOJI = "join"
         self.guild.PARTY_LOG = SimpleNamespace(send=AsyncMock())
         self.guild.DEV_CH = None
@@ -59,6 +59,21 @@ class EventRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(call.kwargs['embeds'][0].color.value, event.color)
         self.assertIn('view', calls[2].kwargs)
         self.message.add_reaction.assert_awaited_once_with(self.guild.RECRUITING_EMOJI)
+
+    async def test_recruitment_shows_deadline_for_default_and_custom_text(self):
+        for text in ('', '専用募集 {count}人'):
+            with self.subTest(recruitment_text=text):
+                event = self.guild.add_event(EventDefinition(
+                    title='深夜募集', starts_at=datetime(2030, 1, 2, 0, 5),
+                    recruitment_text=text))
+                await advance_event(self.runtime, event, event.recruit_at)
+                self.assertIsNone(event.error)
+                sent = ''.join(embed.description for embed in
+                               self.guild.PARTY_CH.send.await_args.kwargs['embeds'])
+                self.assertEqual(sent.splitlines()[1], '01/01 23:55')
+                self.assertEqual(event.recruitment_template.splitlines()[1], '01/01 23:55')
+                if text:
+                    self.assertIn(text, sent)
 
     async def test_category_formation_creates_party_thread_in_new_text_channel(self):
         category = Mock(spec=discord.CategoryChannel)

@@ -108,16 +108,17 @@ class PartyApplication:
                 getCompatibleConfigValue(info["emojis"], "recruiting", "recluting"))
             state.FULLPARTY_EMOJI = self.client.get_emoji(info["emojis"]["fullparty"])
             state.LIGHTPARTY_EMOJI = self.client.get_emoji(
-                getCompatibleConfigValue(info["emojis"], "liteparty", "lightparty"))
+                getCompatibleConfigValue(info["emojis"], "lightparty", "liteparty"))
             state.ROLES = {state.GUILD.get_role(item["role"]):
                            RoleInfo(self.client.get_emoji(item["emoji"]), name, item["count"])
                            for name, item in info["raidRoles"].items()}
             if None in state.ROLES:
                 raise ValueError(f"サーバー {guild_id} の編成ロールが見つかりません")
             for attr, key in (("MEMBER_ROLE", "member"), ("PRIORITY_ROLE", "priority"),
-                              ("STATIC_PRIORITY_ROLE", "staticPriority"), ("MASTER_ROLE", "master"),
-                              ("LITE_PARTY_ROLE", "liteParty")):
+                              ("STATIC_PRIORITY_ROLE", "staticPriority"), ("MASTER_ROLE", "master")):
                 setattr(state, attr, state.GUILD.get_role(info["roles"].get(key)))
+            state.LIGHT_PARTY_ROLE = state.GUILD.get_role(
+                info["roles"].get("lightParty", info["roles"].get("liteParty")))
             if guild_id not in self.schedulers:
                 factory = self.factories[guild_id] = PartyFactory(
                     state, lambda event, s=state: self.party_context(s, event),

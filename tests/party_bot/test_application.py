@@ -43,7 +43,8 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
     async def test_fetch_prefers_canonical_config_keys(self):
         configs = json.loads(self.config.read_text(encoding='utf-8'))
         configs[0]['channels']['recruit-log'] = 44
-        configs[0]['emojis'].update(recruiting=11, liteparty=33)
+        configs[0]['emojis'].update(recruiting=11, liteparty=3, lightparty=33)
+        configs[0]['roles'].update(lightParty=50)
         self.config.write_text(json.dumps(configs), encoding='utf-8')
         self.client.get_channel = lambda key: f'channel{key}'
         await self.app.fetch()
@@ -51,14 +52,26 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.RECRUIT_LOG_CH, 'channel44')
         self.assertEqual(state.RECRUITING_EMOJI, 'emoji11')
         self.assertEqual(state.LIGHTPARTY_EMOJI, 'emoji33')
+        self.assertEqual(state.LIGHT_PARTY_ROLE, self.roles[50])
         del configs[0]['channels']['recluit-log']
         del configs[0]['emojis']['recluting']
-        del configs[0]['emojis']['lightparty']
+        del configs[0]['emojis']['liteparty']
+        del configs[0]['roles']['liteParty']
         self.config.write_text(json.dumps(configs), encoding='utf-8')
         await self.app.fetch()
         self.assertEqual(state.RECRUIT_LOG_CH, 'channel44')
         self.assertEqual(state.RECRUITING_EMOJI, 'emoji11')
         self.assertEqual(state.LIGHTPARTY_EMOJI, 'emoji33')
+        self.assertEqual(state.LIGHT_PARTY_ROLE, self.roles[50])
+
+    async def test_fetch_accepts_legacy_light_party_config_keys(self):
+        configs = json.loads(self.config.read_text(encoding='utf-8'))
+        configs[0]['emojis']['liteparty'] = configs[0]['emojis'].pop('lightparty')
+        self.config.write_text(json.dumps(configs), encoding='utf-8')
+        await self.app.fetch()
+        state = self.app.states[123]
+        self.assertEqual(state.LIGHTPARTY_EMOJI, 'emoji3')
+        self.assertEqual(state.LIGHT_PARTY_ROLE, self.roles[60])
 
     async def test_recruitment_reads_data_dir_with_legacy_fallback_and_canonical_precedence(self):
         from party_bot.events.party_event import advance_event

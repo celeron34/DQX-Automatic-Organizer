@@ -68,8 +68,8 @@ python -m pip install -e .
 パーティBotはロールを参照し、付与・解除は行いません。
 
 募集ログは `channels.recruit-log`、参加リアクションは `emojis.recruiting`、
-ライトパーティの絵文字は `emojis.liteparty` で設定します。
-旧キー `recluit-log`、`recluting`、`lightparty` も読み込めます。両方ある場合は新キーを優先します。
+ライトパーティの絵文字は `emojis.lightparty`、ロールは `roles.lightParty` で設定します。旧キーの `liteparty`・`liteParty` も読み込めますが、新旧両方がある場合は `light` 表記を優先します。
+旧キー `recluit-log`、`recluting` も読み込めます。両方ある場合は新キーを優先します。
 
 別々のトークンファイルを用意します。
 
