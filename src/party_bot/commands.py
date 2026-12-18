@@ -48,11 +48,13 @@ def register_slash_commands(client, app):
         values = (definition.recruit_before, definition.end_after)
         if any(type(value) is not int or not 1 <= value <= 525600 for value in values):
             raise ValueError("相対時間は1〜525600の整数（分）で指定してください")
-        if definition.recruit_before <= 10:
-            raise ValueError("募集開始は編成（開始10分前）より前になるよう指定してください")
+        if type(definition.formation_before) is not int or not 0 <= definition.formation_before <= 525600:
+            raise ValueError("編成は開始0〜525600分前で指定してください")
+        if definition.recruit_before <= definition.formation_before:
+            raise ValueError("募集開始は編成より前になるよう指定してください")
         if definition.remind_before is not None and (type(definition.remind_before) is not int
-                or not definition.recruit_before >= definition.remind_before > 10):
-            raise ValueError("募集開始はリマインド以前、リマインドは編成（開始10分前）より前になるよう指定してください")
+                or not definition.recruit_before >= definition.remind_before > definition.formation_before):
+            raise ValueError("募集開始はリマインド以前、リマインドは編成より前になるよう指定してください")
         if len(definition.recruitment_text) > 1500:
             raise ValueError("募集文は1500文字以内で入力してください")
         if channel is not None:
@@ -88,14 +90,15 @@ def register_slash_commands(client, app):
             await ctx.respond(str(error), ephemeral=True)
             return None
 
-    @client.slash_command(name="f-auto-schedule", description="自動スケジュールを設定（引数なしで対話画面）")
+    @client.slash_command(name="f-auto-schedule", description="自動スケジュール・編成時刻の既定値を設定（引数なしで対話画面）")
     @discord.default_permissions(manage_guild=True)
     async def auto_schedule(
         ctx: discord.ApplicationContext, enabled: bool = None,
         force_ids: discord.Option(str, description="兵団IDをカンマ区切り（0は全兵団、空欄で対象なし）") = None,
         refresh_hours: discord.Option(int, description="取得間隔（時間）", min_value=1, max_value=24) = None,
         template: discord.Option(str, description="編成テンプレート（-でBot設定に戻す）", autocomplete=template_choices) = None,
-        recruit_before: discord.Option(int, min_value=11, max_value=525600) = None,
+        formation_before: discord.Option(int, description="開始何分前に編成するか（既定10、0で開始時）", min_value=0, max_value=525600) = None,
+        recruit_before: discord.Option(int, min_value=1, max_value=525600) = None,
         remind_before: discord.Option(int, description="開始何分前に通知（0でなし）", min_value=0, max_value=525600) = None,
         end_after: discord.Option(int, min_value=1, max_value=525600) = None,
         light_party_limit: discord.Option(int, description="小規模定員（0でテンプレート・既定値）", min_value=0, max_value=99) = None,
@@ -106,14 +109,14 @@ def register_slash_commands(client, app):
         settings = replace(state.auto_settings, force_ids=list(state.auto_settings.force_ids))
         if not state.force_ids_from_config:
             settings.force_ids = sorted(0 if value is None else value for value in state.selected_force_ids)
-        if all(v is None for v in (enabled, force_ids, refresh_hours, template, recruit_before, remind_before, end_after, light_party_limit)):
+        if all(v is None for v in (enabled, force_ids, refresh_hours, template, formation_before, recruit_before, remind_before, end_after, light_party_limit)):
             view = AutoSetupView(state, ctx.author.id, settings, lambda value: app.configure_auto(state, value))
             await ctx.respond(**view.payload(), view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             return
         try:
             if force_ids is not None:
                 settings.force_ids = sorted({int(v.strip()) for v in force_ids.replace('，', ',').split(',') if v.strip()})
-            for name, value in (("enabled", enabled), ("refresh_hours", refresh_hours), ("recruit_before", recruit_before),
+            for name, value in (("formation_before", formation_before), ("enabled", enabled), ("refresh_hours", refresh_hours), ("recruit_before", recruit_before),
                                 ("remind_before", remind_before), ("end_after", end_after)):
                 if value is not None:
                     setattr(settings, name, value)
@@ -266,7 +269,8 @@ def register_slash_commands(client, app):
         starts_at: discord.Option(str, description="開催日時（日本時間）: YYYY-MM-DD HH:MM") = None,
         recruitment_text: discord.Option(str, description="募集文（省略するとBot設定の募集文）", max_length=1500) = "",
         channel: Union[discord.TextChannel, discord.CategoryChannel] = None,
-        recruit_before: discord.Option(int, description="開始何分前に募集するか（既定30）", min_value=11, max_value=525600) = 30,
+        formation_before: discord.Option(int, description="開始何分前に編成するか（省略でサーバーの既定値、0で開始時）", min_value=0, max_value=525600) = None,
+        recruit_before: discord.Option(int, description="開始何分前に募集するか（既定30）", min_value=1, max_value=525600) = 30,
         remind_before: discord.Option(int, description="開始何分前にリマインドするか（省略または0で通知なし）", min_value=0, max_value=525600) = 0,
         end_after: discord.Option(int, description="開始何分後に終了するか（既定60）", min_value=1, max_value=525600) = 60,
         light_party_limit: discord.Option(int, description="小規模パーティ定員（省略するとテンプレートの定員、未選択なら4人）", min_value=1, max_value=99) = None,
@@ -286,6 +290,7 @@ def register_slash_commands(client, app):
             definition = EventDefinition(
                 title=(title or '').strip(), starts_at=parse_time(starts_at) if starts_at is not None else None,
                 recruitment_text=recruitment_text, channel_id=channel.id if channel else None,
+                formation_before=state.auto_settings.formation_before if formation_before is None else formation_before,
                 recruit_before=recruit_before, remind_before=remind_before or None, end_after=end_after,
                 light_party_limit=limit, formation=formation)
             if title is None or starts_at is None:
@@ -310,7 +315,7 @@ def register_slash_commands(client, app):
         reminder = event.remind_at.strftime('%m/%d %H:%M') if event.remind_at else 'なし'
         await ctx.respond(f"`{event.event_id[:8]}` {event.title} を {event.starts_at:%Y-%m-%d %H:%M}（日本時間）に作成・保存しました。"
                           f"募集 {event.recruit_at:%m/%d %H:%M} / リマインド {reminder} / 終了 {event.ends_at:%m/%d %H:%M}。"
-                          "編成は開始10分前です。募集開始時刻を過ぎている場合は次の定期処理で募集を開始します。",
+                          f"編成 {event.formation_at:%m/%d %H:%M}（開始{event.definition.formation_before}分前）。募集開始時刻を過ぎている場合は次の定期処理で募集を開始します。",
                           ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @client.slash_command(name="f-template-save", description="イベントの編成をテンプレートに保存（同名は更新）")
@@ -414,7 +419,7 @@ def register_slash_commands(client, app):
             reminder = (f"{event.remind_at:%m/%d %H:%M}（{event.definition.remind_before}分前）"
                         if event.remind_at else "なし")
             lines.append(f"募集 {event.recruit_at:%m/%d %H:%M}（{event.definition.recruit_before}分前） / "
-                         f"通知 {reminder} / 終了 {event.definition.end_after}分後")
+                         f"編成 {event.formation_at:%m/%d %H:%M}（{event.definition.formation_before}分前） / 通知 {reminder} / 終了 {event.definition.end_after}分後")
             lines.append(f"小規模パーティ定員: {event.definition.light_party_limit}人")
             try:
                 formation = event.roles(state)
@@ -435,7 +440,8 @@ def register_slash_commands(client, app):
         starts_at: discord.Option(str, description="新しい開催日時（日本時間）: YYYY-MM-DD HH:MM") = None,
         recruitment_text: discord.Option(str, description="募集文（-で既定の募集文に戻す）", max_length=1500) = None,
         channel: Union[discord.TextChannel, discord.CategoryChannel] = None,
-        recruit_before: discord.Option(int, description="開始何分前に募集するか", min_value=11, max_value=525600) = None,
+        formation_before: discord.Option(int, description="開始何分前に編成するか（既定10、0で開始時）", min_value=0, max_value=525600) = None,
+        recruit_before: discord.Option(int, description="開始何分前に募集するか", min_value=1, max_value=525600) = None,
         remind_before: discord.Option(int, description="開始何分前にリマインドするか（0で通知を解除）", min_value=0, max_value=525600) = None,
         end_after: discord.Option(int, description="開始何分後に終了するか", min_value=1, max_value=525600) = None,
         light_party_limit: discord.Option(int, description="小規模パーティ1組の定員（ゲストを含む）", min_value=1, max_value=99) = None,
@@ -445,7 +451,7 @@ def register_slash_commands(client, app):
             return
         try:
             event = find_event(state, event_id)
-            if all(value is None for value in (title, starts_at, recruitment_text, channel, recruit_before, remind_before, end_after, light_party_limit)):
+            if all(value is None for value in (title, starts_at, recruitment_text, channel, formation_before, recruit_before, remind_before, end_after, light_party_limit)):
                 async def save(draft):
                     async with event.lock:
                         async with event.interaction_lock:
@@ -475,7 +481,7 @@ def register_slash_commands(client, app):
                             or event.parties is not None or event.failed_phase
                             or now_jst() >= event.recruit_at):
                         raise ValueError("編集できるのは募集開始前のイベントです。進行中イベントは /f-event-cancel で取り消せます")
-                    if all(value is None for value in (title, starts_at, recruitment_text, channel, recruit_before, remind_before, end_after, light_party_limit)):
+                    if all(value is None for value in (title, starts_at, recruitment_text, channel, formation_before, recruit_before, remind_before, end_after, light_party_limit)):
                         raise ValueError("変更する項目を指定してください")
                     definition = replace(event.definition)
                     if title is not None:
@@ -486,7 +492,7 @@ def register_slash_commands(client, app):
                         definition.recruitment_text = "" if recruitment_text == "-" else recruitment_text
                     if channel is not None:
                         definition.channel_id = channel.id
-                    for name, value in (("recruit_before", recruit_before), ("remind_before", remind_before),
+                    for name, value in (("formation_before", formation_before), ("recruit_before", recruit_before), ("remind_before", remind_before),
                                         ("end_after", end_after), ("light_party_limit", light_party_limit)):
                         if value is not None:
                             setattr(definition, name, None if name == "remind_before" and value == 0 else value)

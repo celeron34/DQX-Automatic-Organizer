@@ -40,6 +40,56 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
             item.value = value
         await modal.callback(interaction)
 
+    async def test_saved_formation_default_applies_to_new_manual_events_after_restart(self):
+        existing = await self.create()
+        command, ctx = await self.command('f-auto-schedule')
+        await command.callback(ctx, formation_before=20)
+        await self.restart()
+        created = await self.create()
+        self.assertEqual(created.definition.formation_before, 20)
+        self.assertEqual(created.formation_at, created.starts_at - timedelta(minutes=20))
+        self.assertEqual(next(e for e in self.app.states[123].events
+                              if e.event_id == existing.event_id).definition.formation_before, 10)
+        view = await self.open_create()
+        self.assertEqual(view.definition.formation_before, 20)
+        explicit = await self.create(formation_before=5)
+        self.assertEqual(explicit.definition.formation_before, 5)
+        explicit_zero = await self.create(formation_before=0)
+        self.assertEqual(explicit_zero.formation_at, explicit_zero.starts_at)
+
+    async def test_zero_formation_default_and_other_guild_settings_are_independent(self):
+        command, ctx = await self.command('f-auto-schedule')
+        await command.callback(ctx, formation_before=0)
+        await self.restart()
+        event = await self.create()
+        self.assertEqual(event.formation_at, event.starts_at)
+        self.assertIsNone(self.app.auto_schedule_store.get(456))
+        await command.callback(ctx, formation_before=-1)
+        self.assertEqual(self.app.auto_schedule_store.get(123).formation_before, 0)
+
+    async def test_formation_time_modals_save_for_manual_and_automatic_events(self):
+        view = await self.open_create()
+        action = self.interaction()
+        await self.enter_basics(view, action)
+        await self.button(view, '編成時刻', action)
+        modal = action.response.send_modal.call_args.args[0]
+        modal.children[0].value = '20'
+        await modal.callback(action)
+        await self.button(view, 'この内容で保存', action)
+        self.assertEqual(self.app.states[123].events[0].definition.formation_before, 20)
+        command, ctx = await self.command('f-auto-schedule')
+        await command.callback(ctx)
+        view = ctx.respond.call_args.kwargs['view']
+        await self.button(view, '編成時刻', action)
+        modal = action.response.send_modal.call_args.args[0]
+        modal.children[0].value = '5'
+        await modal.callback(action)
+        await self.button(view, 'この内容で保存', action)
+        await self.restart()
+        self.assertEqual(self.app.states[123].auto_settings.formation_before, 5)
+        created = await self.create()
+        self.assertEqual(created.definition.formation_before, 5)
+
     async def test_dialog_creates_only_after_confirmation_with_all_settings(self):
         view = await self.open_create()
         self.assertLessEqual(len(view.to_components()), 5)
@@ -146,7 +196,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.app.formation_templates.save(123, FormationTemplate('周回用', {10: 2}, 6))
         command, ctx = await self.command('f-auto-schedule')
         await command.callback(ctx, force_ids='2,3', refresh_hours=2, template='周回用',
-                               recruit_before=90, remind_before=30, end_after=120)
+                               recruit_before=90, formation_before=20, remind_before=30, end_after=120)
         await self.restart()
         state = self.app.states[123]
         self.assertEqual(state.selected_force_ids, {2, 3})
@@ -159,6 +209,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.definition.recruit_before, 90)
         self.assertEqual(event.definition.remind_before, 30)
         self.assertEqual(event.definition.end_after, 120)
+        self.assertEqual(event.definition.formation_before, 20)
 
     async def test_auto_disable_removes_future_events_and_preserves_live_events(self):
         command, ctx = await self.command('f-auto-schedule')
@@ -188,12 +239,13 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         identity = future.event_id, future.color
         self.app.formation_templates.save(123, FormationTemplate('変更用', {10: 3}, 6))
         with patch('party_bot.main.now_jst', return_value=self.now):
-            await command.callback(ctx, template='変更用', recruit_before=90, remind_before=45, end_after=120)
+            await command.callback(ctx, template='変更用', recruit_before=90, formation_before=20, remind_before=45, end_after=120)
         self.assertEqual((future.event_id, future.color), identity)
         self.assertEqual(future.definition.formation, {10: 3})
         self.assertEqual(future.definition.light_party_limit, 6)
         self.assertEqual(future.recruit_at, future.starts_at - timedelta(minutes=90))
         self.assertEqual(future.remind_at, future.starts_at - timedelta(minutes=45))
+        self.assertEqual(future.formation_at, future.starts_at - timedelta(minutes=20))
         self.assertEqual(future.ends_at, future.starts_at + timedelta(minutes=120))
         for event, definition in zip((live, edited, due), original_definitions):
             self.assertIs(event.definition, definition)
@@ -267,7 +319,9 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
     async def test_auto_invalid_settings_and_failed_save_leave_existing_settings(self):
         command, ctx = await self.command('f-auto-schedule')
         await command.callback(ctx, force_ids='2')
-        for kwargs in ({'force_ids': '-1'}, {'refresh_hours': 0}, {'remind_before': 40}, {'template': '不明'}):
+        for kwargs in ({'force_ids': '-1'}, {'refresh_hours': 0}, {'remind_before': 40}, {'template': '不明'},
+                       {'formation_before': -1}, {'formation_before': 30},
+                       {'formation_before': 20, 'remind_before': 20}):
             await command.callback(ctx, **kwargs)
             self.assertEqual(self.app.states[123].selected_force_ids, {2})
         with patch.object(self.app.auto_schedule_store, 'save', side_effect=OSError('disk full')):

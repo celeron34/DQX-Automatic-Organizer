@@ -176,7 +176,7 @@ class PartyApplication:
         formation = dict(template.formation) if template else {role.id: info.count for role, info in state.ROLES.items()}
         if any(state.GUILD.get_role(role_id) is None for role_id in formation):
             raise ValueError("テンプレートに削除済みロールがあります")
-        definition = EventDefinition(formation=formation, recruit_before=settings.recruit_before,
+        definition = EventDefinition(formation=formation, formation_before=settings.formation_before, recruit_before=settings.recruit_before,
                                      remind_before=settings.remind_before or None, end_after=settings.end_after,
                                      light_party_limit=settings.light_party_limit or (template.light_party_limit if template else 4))
         if persist:

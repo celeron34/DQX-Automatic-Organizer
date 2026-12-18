@@ -110,7 +110,7 @@ class EventSetupView(SetupView):
             roles.append(f'{role.name if role else "削除済みロール"}×{count}')
         start = d.starts_at.strftime('%Y-%m-%d %H:%M') if d.starts_at else '未設定（基本設定から入力）'
         return (f'イベント設定（保存するまで反映されません）\n名前: {d.title or "未設定"}\n開始: {start}（日本時間）\n'
-                f'募集: {d.recruit_before}分前 / リマインド: {str(d.remind_before)+"分前" if d.remind_before else "なし"} / 終了: {d.end_after}分後\n'
+                f'編成時刻: 開始{d.formation_before}分前 / 募集: {d.recruit_before}分前 / リマインド: {str(d.remind_before)+"分前" if d.remind_before else "なし"} / 終了: {d.end_after}分後\n'
                 f'投稿先: <#{d.channel_id or self.state.PARTY_CH.id}> / 小規模定員: {d.light_party_limit}人\n'
                 f'編成: {", ".join(roles)[:450]}\n募集文: {d.recruitment_text[:200] or "Bot設定を使用"}')
 
@@ -130,6 +130,16 @@ class EventSetupView(SetupView):
             ('イベント名', d.title, True, False), ('開始日時 YYYY-MM-DD HH:MM（日本時間）', d.starts_at.strftime('%Y-%m-%d %H:%M') if d.starts_at else '', True, False),
             ('開始何分前に募集するか', d.recruit_before, True, False), ('開始何分前に通知するか（0でなし）', d.remind_before or 0, True, False),
             ('開始何分後に終了するか', d.end_after, True, False)], apply))
+
+    @discord.ui.button(label='編成時刻', style=discord.ButtonStyle.gray, row=0)
+    async def formation_timing(self, button, interaction):
+        def apply(values):
+            value = int(values[0])
+            if not 0 <= value <= 525600:
+                raise ValueError('編成は開始0〜525600分前で指定してください')
+            self.apply_draft(replace(self.definition, formation_before=value))
+        await interaction.response.send_modal(SetupModal(self, '編成時刻の設定', [
+            ('開始何分前に編成するか（0で開始時）', self.definition.formation_before, True, False)], apply))
 
     @discord.ui.button(label='募集文・小規模定員', style=discord.ButtonStyle.gray, row=0)
     async def details(self, button, interaction):
@@ -209,7 +219,7 @@ class AutoSetupView(SetupView):
         s = self.settings
         return (f'自動スケジュール設定（保存するまで反映されません）\n状態: {"有効" if s.enabled else "無効"}\n'
                 f'兵団ID: {", ".join(map(str,s.force_ids)) or "未選択"}（0は全兵団枠）\n取得間隔: {s.refresh_hours}時間\n'
-                f'募集: {s.recruit_before}分前 / リマインド: {str(s.remind_before)+"分前" if s.remind_before else "なし"} / 終了: {s.end_after}分後\n'
+                f'編成時刻（手動作成の既定値）: 開始{s.formation_before}分前 / 募集: {s.recruit_before}分前 / リマインド: {str(s.remind_before)+"分前" if s.remind_before else "なし"} / 終了: {s.end_after}分後\n'
                 f'テンプレート: {s.template or "Bot設定"} / 小規模定員: {s.light_party_limit or "テンプレートまたは既定"}'
                 + (f'\n取得停止理由: {self.load_error}' if self.load_error else ''))
 
@@ -236,6 +246,15 @@ class AutoSetupView(SetupView):
             ('開始何分前に募集するか', s.recruit_before, True, False), ('開始何分前に通知するか（0でなし）', s.remind_before, True, False),
             ('開始何分後に終了するか', s.end_after, True, False), ('編成テンプレート名（空欄でBot設定）', s.template or '', False, False),
             ('小規模定員（空欄でテンプレート・既定値）', s.light_party_limit, False, False)], apply))
+
+    @discord.ui.button(label='編成時刻', style=discord.ButtonStyle.gray, row=0)
+    async def formation_timing(self, button, interaction):
+        def apply(values):
+            updated = replace(self.settings, formation_before=int(values[0]))
+            updated.validate()
+            self.settings = updated
+        await interaction.response.send_modal(SetupModal(self, '自動イベントの編成時刻', [
+            ('開始何分前に編成するか（0で開始時）', self.settings.formation_before, True, False)], apply))
 
     @discord.ui.button(label='有効／無効を切替', style=discord.ButtonStyle.gray, row=0)
     async def toggle(self, button, interaction):

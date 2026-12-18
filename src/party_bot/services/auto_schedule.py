@@ -10,6 +10,7 @@ class AutoScheduleSettings:
     force_ids: list[int] = field(default_factory=list)
     refresh_hours: int = 6
     template: str | None = None
+    formation_before: int = 10
     recruit_before: int = 30
     remind_before: int = 0
     end_after: int = 60
@@ -22,9 +23,13 @@ class AutoScheduleSettings:
             raise ValueError("兵団IDは0以上の整数を指定してください")
         if type(self.refresh_hours) is not int or not 1 <= self.refresh_hours <= 24:
             raise ValueError("取得間隔は1〜24時間で指定してください")
-        if type(self.recruit_before) is not int or not 11 <= self.recruit_before <= 525600:
-            raise ValueError("募集開始は開始11〜525600分前で指定してください")
-        if type(self.remind_before) is not int or not (self.remind_before == 0 or 10 < self.remind_before <= self.recruit_before):
+        if type(self.formation_before) is not int or not 0 <= self.formation_before <= 525600:
+            raise ValueError("編成は開始0〜525600分前で指定してください")
+        if type(self.recruit_before) is not int or not 1 <= self.recruit_before <= 525600:
+            raise ValueError("募集開始は開始1〜525600分前で指定してください")
+        if self.recruit_before <= self.formation_before:
+            raise ValueError("募集開始は編成より前になるよう指定してください")
+        if type(self.remind_before) is not int or not (self.remind_before == 0 or self.formation_before < self.remind_before <= self.recruit_before):
             raise ValueError("リマインドは0（なし）、または募集開始以降・編成前になる分数を指定してください")
         if type(self.end_after) is not int or not 1 <= self.end_after <= 525600:
             raise ValueError("終了は開始1〜525600分後で指定してください")

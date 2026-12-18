@@ -301,7 +301,7 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         command = next(c for c in bot.pending_application_commands if c.name == 'f-formation')
         self.assertEqual([(option.name, option.required) for option in command.options],
                          [('title', False), ('starts_at', False), ('recruitment_text', False),
-                          ('channel', False), ('recruit_before', False), ('remind_before', False),
+                          ('channel', False), ('formation_before', False), ('recruit_before', False), ('remind_before', False),
                           ('end_after', False), ('light_party_limit', False), ('template', False)])
         await bot.close()
 

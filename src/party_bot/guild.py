@@ -103,5 +103,5 @@ class Guild:
         event.definition = replace(
             event.definition,
             formation=dict(defaults.formation) if defaults.formation is not None else None,
-            recruit_before=defaults.recruit_before, remind_before=defaults.remind_before,
+            formation_before=defaults.formation_before, recruit_before=defaults.recruit_before, remind_before=defaults.remind_before,
             end_after=defaults.end_after, light_party_limit=defaults.light_party_limit)

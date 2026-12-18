@@ -414,7 +414,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(event.channel(state), self.channels[1])
 
     async def test_relative_times_are_saved_and_move_with_start_time(self):
-        event = await self.create(recruit_before=90, remind_before=30, end_after=120)
+        event = await self.create(recruit_before=90, formation_before=20, remind_before=30, end_after=120)
         self.assertEqual(event.recruit_at, datetime(2030, 1, 2, 19, 30))
         self.assertEqual(event.remind_at, datetime(2030, 1, 2, 20, 30))
         edit, ctx = await self.command('f-event-edit')
@@ -423,6 +423,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored.recruit_at, datetime(2030, 1, 3, 20, 30))
         self.assertEqual(restored.remind_at, datetime(2030, 1, 3, 21, 30))
         self.assertEqual(restored.ends_at, datetime(2030, 1, 4))
+        self.assertEqual(restored.formation_at, datetime(2030, 1, 3, 21, 40))
 
     async def test_recruitment_and_reminder_run_once_at_relative_boundaries(self):
         event = await self.create(recruit_before=90, remind_before=30)
@@ -438,6 +439,18 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.channels[1].send.await_count, 2)
         self.assertIn('開始 01/02 21:00', message_text(self.channels[1].send.call_args))
         self.assertIn('編成 20:50', message_text(self.channels[1].send.call_args))
+
+    async def test_formation_offset_edit_preserves_other_events_and_validates_order(self):
+        event = await self.create()
+        other = await self.create()
+        edit, ctx = await self.command('f-event-edit')
+        await edit.callback(ctx, event_id=event.event_id, formation_before=5)
+        self.assertEqual(event.formation_at, event.starts_at - timedelta(minutes=5))
+        self.assertEqual(other.definition.formation_before, 10)
+        await edit.callback(ctx, event_id=event.event_id, formation_before=30)
+        self.assertEqual(event.definition.formation_before, 5)
+        restored = await self.restart()
+        self.assertEqual(next(e for e in restored if e.event_id == event.event_id).definition.formation_before, 5)
 
     async def test_reminder_defaults_to_disabled_and_can_be_enabled_then_removed(self):
         event = await self.create()
@@ -459,7 +472,8 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         create, ctx = await self.command('f-formation')
         for options in ({'recruit_before': 10}, {'recruit_before': 15, 'remind_before': 20},
                         {'remind_before': 10}, {'remind_before': -1}, {'end_after': 0},
-                        {'recruit_before': 525601}):
+                        {'recruit_before': 525601}, {'formation_before': -1}, {'formation_before': 525601},
+                        {'formation_before': 30}, {'formation_before': 20, 'remind_before': 20}):
             with self.subTest(options=options):
                 await create.callback(ctx, title='周回', starts_at='2030-01-02 21:00', **options)
                 self.assertEqual(self.app.states[123].events, [])
@@ -502,7 +516,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         event = await self.create()
         data = json.loads(self.app.event_store.path.read_text(encoding='utf-8'))
         saved = data['123'][0]
-        for key in ('recruit_before', 'remind_before', 'end_after'):
+        for key in ('recruit_before', 'remind_before', 'end_after', 'formation_before'):
             saved.pop(key)
         saved['ends_at'] = '2030-01-02T23:00:00'
         self.app.event_store.path.write_text(json.dumps(data), encoding='utf-8')
@@ -510,6 +524,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored.definition.end_after, 120)
         self.assertEqual(restored.definition.remind_before, 15)
         self.assertEqual(restored.definition.recruit_before, 30)
+        self.assertEqual(restored.definition.formation_before, 10)
         self.assertEqual(restored.ends_at, datetime(2030, 1, 2, 23))
 
     async def test_light_capacity_can_be_created_edited_and_restored(self):

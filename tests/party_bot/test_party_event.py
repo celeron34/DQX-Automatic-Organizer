@@ -46,6 +46,18 @@ class EventRuntimeTests(unittest.IsolatedAsyncioTestCase):
             speed_party_type=FakeSpeedParty, light_party_type=type("FakeLightParty", (), {}),
             log_directory=Path(self.temp.name))
 
+    async def test_custom_formation_runs_once_at_configured_boundary(self):
+        event = self.guild.add_event(EventDefinition(
+            title='custom', starts_at=self.now + timedelta(minutes=30), formation_before=5))
+        await advance_event(self.runtime, event, event.recruit_at)
+        await advance_event(self.runtime, event, event.formation_at - timedelta(seconds=1))
+        self.runtime.create_speed_parties.assert_not_called()
+        await advance_event(self.runtime, event, event.formation_at)
+        await advance_event(self.runtime, event, event.formation_at + timedelta(seconds=1))
+        self.assertIsNone(event.error)
+        self.runtime.create_speed_parties.assert_called_once()
+        self.assertIn(EventPhase.FORMATION, event.processed_phases)
+
     async def test_recruitment_reminder_and_formation_share_event_color(self):
         event = self.guild.add_event(EventDefinition(
             title='周回募集', starts_at=self.now + timedelta(minutes=30), remind_before=15))

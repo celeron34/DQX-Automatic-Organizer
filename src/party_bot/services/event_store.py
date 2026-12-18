@@ -41,6 +41,7 @@ def snapshot(event):
             parties.append(data)
     return {"id": event.event_id, "title": definition.title, "color": event.color,
             "starts_at": event.starts_at.isoformat(),
+            "formation_before": definition.formation_before,
             "recruit_before": definition.recruit_before, "remind_before": definition.remind_before,
             "end_after": definition.end_after,
             "light_party_limit": definition.light_party_limit,
@@ -66,7 +67,7 @@ def decode(data):
         end_after = int((datetime.fromisoformat(data["ends_at"]) - starts_at).total_seconds() / 60)
     event = EventInstance(EventDefinition(
         title=data["title"], starts_at=starts_at,
-        recruit_before=data.get("recruit_before", 30), remind_before=data.get("remind_before", 15), end_after=end_after,
+        formation_before=data.get("formation_before", 10), recruit_before=data.get("recruit_before", 30), remind_before=data.get("remind_before", 15), end_after=end_after,
         light_party_limit=data.get("light_party_limit", 4),
         channel_id=data.get("channel_id"), recruitment_text=data.get("recruitment_text", ""),
         force_id=data.get("force_id"),
