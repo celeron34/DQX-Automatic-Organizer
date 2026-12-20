@@ -341,7 +341,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved['123'][0]['recruiting_members'], [100])
         self.assertIn('999', saved)
 
-    async def test_list_paginates_and_all_event_management_commands_require_operator(self):
+    async def test_list_paginates_and_event_commands_accept_discord_role_override(self):
         for _ in range(4):
             await self.create()
         listing, ctx = await self.command('f-events')
@@ -350,14 +350,14 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(message_text(ctx.respond.call_args)), 2000)
         event = self.app.states[123].events[0]
         for name, kwargs in [('f-events', {}), ('f-event-edit', {'event_id': event.event_id, 'title': '不可'}),
-                             ('f-event-cancel', {'event_id': event.event_id}),
-                             ('f-event-role', {'event_id': event.event_id, 'role': self.roles[10], 'count': 2})]:
+                             ('f-event-role', {'event_id': event.event_id, 'role': self.roles[10], 'count': 2}),
+                             ('f-event-cancel', {'event_id': event.event_id})]:
             command, ctx = await self.command(name)
             ctx.author.guild_permissions.manage_guild = False
             await command.callback(ctx, **kwargs)
-            self.assertIn('管理権限', message_text(ctx.respond.call_args))
-        self.assertEqual(event.title, '周回')
-        self.assertFalse(event.completed)
+            ctx.respond.assert_awaited()
+        self.assertEqual(event.title, '不可')
+        self.assertTrue(event.completed)
 
     async def test_missing_discord_message_restores_as_suspended_without_losing_reference(self):
         event = await self.create()
@@ -710,13 +710,14 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.formation_templates.get(123, '標準').formation, {10: 1})
         self.assertEqual(self.app.formation_templates.path.read_bytes(), before)
 
-    async def test_template_commands_reject_non_operators_and_empty_names(self):
+    async def test_template_commands_accept_discord_role_override_and_reject_empty_names(self):
         for command_name, args in [('f-template-save', {'name': '標準'}), ('f-templates', {}),
                                    ('f-template-delete', {'name': '標準'})]:
             command, ctx = await self.command(command_name)
             ctx.author.guild_permissions.manage_guild = False
             await command.callback(ctx, **args)
-            self.assertIn('管理権限', message_text(ctx.respond.call_args))
+            ctx.respond.assert_awaited()
+        self.assertEqual(self.app.formation_templates.names(123), [])
         save, ctx = await self.command('f-template-save')
         await save.callback(ctx, name=' ')
         self.assertEqual(self.app.formation_templates.names(123), [])

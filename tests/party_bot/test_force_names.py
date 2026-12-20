@@ -122,7 +122,7 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('兵団表示名は保存しましたが', message_text(ctx.respond.call_args))
         self.assertIn('/f-timetable', message_text(ctx.respond.call_args))
 
-    async def test_rejects_invalid_input_and_non_operator(self):
+    async def test_rejects_invalid_input_and_accepts_discord_authorized_non_manager(self):
         command, ctx = await self.command('f-force-name')
         for options in ({'name': '名前'}, {'force_id': -1, 'name': '名前'},
                         {'force_id': 3, 'name': '   '}, {'force_id': 3, 'name': 'a\nb'},
@@ -131,9 +131,9 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
             await command.callback(ctx, **options)
             self.assertEqual(self.app.states[123].force_names, {})
         ctx.author.guild_permissions.manage_guild = False
-        await command.callback(ctx, force_id=3, name='不可')
-        self.assertIn('サーバー管理権限', message_text(ctx.respond.call_args))
-        self.assertFalse((self.directory / 'force_names.json').exists())
+        await command.callback(ctx, force_id=3, name='ロールで許可')
+        self.assertEqual(self.app.states[123].force_names, {3: 'ロールで許可'})
+        self.assertTrue((self.directory / 'force_names.json').exists())
 
     async def test_failed_save_keeps_previous_mapping(self):
         command, ctx = await self.command('f-force-name')

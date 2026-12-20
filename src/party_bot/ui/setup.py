@@ -40,8 +40,8 @@ class SetupView(discord.ui.View):
             await interaction.response.send_message('保存中です。しばらくお待ちください', ephemeral=True)
             return False
         if (self.finished or self.is_finished() or interaction.guild is None or interaction.guild.id != self.guild_id
-                or interaction.user.id != self.user_id or not interaction.user.guild_permissions.manage_guild):
-            await interaction.response.send_message('この設定画面は開始した管理者だけが操作できます', ephemeral=True)
+                or interaction.user.id != self.user_id):
+            await interaction.response.send_message('この設定画面は開始したユーザーだけが操作できます', ephemeral=True)
             return False
         return True
 

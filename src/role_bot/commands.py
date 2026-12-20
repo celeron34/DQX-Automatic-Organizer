@@ -13,10 +13,7 @@ def register_commands(bot, application):
         if ctx.guild is None:
             await ctx.respond('サーバー内で実行してください', ephemeral=True)
             return
-        permissions = ctx.author.guild_permissions
-        if not (permissions.administrator or permissions.manage_guild):
-            await ctx.respond('サーバー管理権限が必要です', ephemeral=True)
-            return
+        # Discord enforces default permissions and server role/user overrides.
         if ctx.guild.id not in application.guild_configs:
             await ctx.respond('このサーバーは設定されていません', ephemeral=True)
             return
@@ -30,10 +27,6 @@ def register_commands(bot, application):
     async def role_settings(ctx: discord.ApplicationContext):
         if ctx.guild is None:
             await ctx.respond('サーバー内で実行してください', ephemeral=True)
-            return
-        permissions = ctx.author.guild_permissions
-        if not (permissions.administrator or permissions.manage_roles):
-            await ctx.respond('ロール管理権限が必要です', ephemeral=True)
             return
         if ctx.guild.id not in application.guild_configs:
             await ctx.respond('このサーバーは設定されていません', ephemeral=True)

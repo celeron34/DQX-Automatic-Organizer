@@ -9,6 +9,19 @@ from role_bot.main import create_bot as create_role_bot
 
 
 class CommandSyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_role_configuration_is_admin_only_and_other_commands_use_local_checks(self):
+        party = create_party_bot()
+        role = create_role_bot(guild_configs=[])
+        self.addAsyncCleanup(party.close)
+        self.addAsyncCleanup(role.close)
+        for bot, manager in ((party, 'f-command-role'), (role, 'role-command-role')):
+            for command in bot.pending_application_commands:
+                with self.subTest(command=command.name):
+                    if command.name == manager:
+                        self.assertTrue(command.default_member_permissions.administrator)
+                    else:
+                        self.assertIsNone(command.default_member_permissions)
+
     async def make_bot(self):
         bot = CommandSyncBot()
         self.addAsyncCleanup(bot.close)
@@ -99,4 +112,4 @@ class CommandSyncTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(bot._sync_commands_with_retry(), timeout=2)
         bot.sync_commands.assert_awaited_once_with(force=True, guild_ids=[10])
         self.assertEqual({command.name for command in bot.pending_application_commands},
-                         {'role-settings', 'role-restart'})
+                         {'role-settings', 'role-restart', 'role-command-role'})

@@ -26,7 +26,7 @@ class RoleBotImportTests(unittest.TestCase):
             bot = create_bot(guild_configs=[])
         self.assertIs(bot, bot_type.return_value)
         self.assertEqual({call.kwargs['name'] for call in bot.slash_command.call_args_list},
-                         {'role-settings', 'role-restart'})
+                         {'role-settings', 'role-restart', 'role-command-role'})
         self.assertEqual(bot.add_listener.call_count, 2)
 
 
@@ -143,7 +143,7 @@ class RoleBotTests(unittest.IsolatedAsyncioTestCase):
         await self.application.on_raw_message_delete(SimpleNamespace(guild_id=10, message_id=30))
         self.assertEqual(self.channel.send.await_count, 2)
 
-    async def test_settings_command_checks_permissions_at_execution(self):
+    async def test_settings_command_accepts_discord_authorized_non_manager(self):
         commands = {}
         def slash_command(**options):
             def register(callback):
@@ -157,8 +157,9 @@ class RoleBotTests(unittest.IsolatedAsyncioTestCase):
             respond=AsyncMock(), defer=AsyncMock(), followup=SimpleNamespace(send=AsyncMock()),
         )
         await commands['role-settings'](ctx)
-        ctx.respond.assert_awaited_once_with('ロール管理権限が必要です', ephemeral=True)
-        self.channel.send.assert_not_awaited()
+        ctx.defer.assert_awaited_once_with(ephemeral=True)
+        self.channel.send.assert_awaited_once()
+        ctx.followup.send.assert_awaited_once()
 
     async def test_restart_preserves_arguments_and_launches_only_once(self):
         self.application.cli_args = ['--config', 'custom IDs.json', '--token-file', 'custom_token.json']
@@ -180,7 +181,7 @@ class RoleBotTests(unittest.IsolatedAsyncioTestCase):
         popen.assert_called_once()
         self.bot.close.assert_awaited_once()
 
-    async def test_restart_command_requires_configured_guild_and_manage_guild(self):
+    async def test_restart_command_keeps_defaults_and_accepts_discord_role_override(self):
         import discord
         bot = discord.Bot()
         self.addAsyncCleanup(bot.close)
@@ -190,7 +191,7 @@ class RoleBotTests(unittest.IsolatedAsyncioTestCase):
         self.application.restart = AsyncMock()
         for guild_id, administrator, manage_guild, allowed in (
             (None, True, True, False), (999, True, True, False),
-            (10, False, False, False), (10, False, True, True), (10, True, False, True),
+            (10, False, False, True), (10, False, True, True), (10, True, False, True),
         ):
             with self.subTest(guild_id=guild_id, administrator=administrator, manage_guild=manage_guild):
                 self.application.restart.reset_mock()

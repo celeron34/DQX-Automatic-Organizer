@@ -90,10 +90,11 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         created = await self.create()
         self.assertEqual(created.definition.formation_before, 5)
 
-    async def test_dialog_creates_only_after_confirmation_with_all_settings(self):
+    async def test_discord_authorized_non_manager_can_use_modal_and_confirm_all_settings(self):
         view = await self.open_create()
         self.assertLessEqual(len(view.to_components()), 5)
         action = self.interaction()
+        action.user.guild_permissions.manage_guild = False
         await self.enter_basics(view, action)
         await self.button(view, '募集文・小規模定員', action)
         modal = action.response.send_modal.call_args.args[0]
@@ -290,12 +291,9 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(original.title, '手動更新後の兵団名')
         self.assertIn('募集インスタンス情報を更新', message_text(ctx.respond.call_args))
 
-    async def test_timetable_reports_refresh_failure_and_requires_operator(self):
+    async def test_timetable_reports_refresh_failure_for_discord_authorized_non_manager(self):
         command, ctx = await self.command('f-timetable')
         ctx.author.guild_permissions.manage_guild = False
-        await command.callback(ctx)
-        ctx.defer.assert_not_awaited()
-        ctx.author.guild_permissions.manage_guild = True
         with patch.object(self.app.schedulers[123], 'refresh', side_effect=RuntimeError('unavailable')):
             with self.assertLogs(level='ERROR'):
                 await command.callback(ctx)
@@ -330,12 +328,12 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.states[123].selected_force_ids, {2})
         self.assertEqual(self.app.auto_schedule_store.get(123).force_ids, [2])
 
-    async def test_auto_settings_require_operator(self):
+    async def test_auto_settings_accept_discord_authorized_non_manager(self):
         command, ctx = await self.command('f-auto-schedule')
         ctx.author.guild_permissions.manage_guild = False
         await command.callback(ctx, force_ids='2')
-        self.assertFalse(self.app.auto_schedule_store.path.exists())
-        self.assertIn('管理権限', ctx.respond.call_args.args[0])
+        self.assertTrue(self.app.auto_schedule_store.path.exists())
+        self.assertEqual(self.app.states[123].selected_force_ids, {2})
 
     async def test_template_selection_can_page_past_twenty_five_choices(self):
         view = await self.open_create()

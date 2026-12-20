@@ -77,12 +77,10 @@ def register_slash_commands(client, app):
     async def event_error(ctx, error):
         await ctx.respond(str(error), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
-    async def state_for(ctx, *, operator=False):
+    async def state_for(ctx):
+        # Discord enforces command permissions, including role/user overrides.
         if ctx.guild is None:
             await ctx.respond("設定済みのサーバー内で実行してください", ephemeral=True)
-            return None
-        if operator and not ctx.author.guild_permissions.manage_guild:
-            await ctx.respond("サーバー管理権限が必要です", ephemeral=True)
             return None
         try:
             return app.state_for(ctx)
@@ -103,7 +101,7 @@ def register_slash_commands(client, app):
         end_after: discord.Option(int, min_value=1, max_value=525600) = None,
         light_party_limit: discord.Option(int, description="小規模定員（0でテンプレート・既定値）", min_value=0, max_value=99) = None,
     ):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         settings = replace(state.auto_settings, force_ids=list(state.auto_settings.force_ids))
@@ -140,7 +138,7 @@ def register_slash_commands(client, app):
         name: discord.Option(str, description="募集に使う表示名", min_length=1, max_length=100) = None,
         delete: discord.Option(bool, description="登録した表示名を削除し既定名に戻す") = False,
     ):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         try:
@@ -231,7 +229,7 @@ def register_slash_commands(client, app):
     @client.slash_command(name="f-force", description="自動募集する兵団を追加・解除（0は全兵団）")
     @discord.default_permissions(manage_guild=True)
     async def select_force(ctx: discord.ApplicationContext, force_id: int = 0, enabled: bool = True):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         if state.force_ids_from_config:
@@ -276,7 +274,7 @@ def register_slash_commands(client, app):
         light_party_limit: discord.Option(int, description="小規模パーティ定員（省略するとテンプレートの定員、未選択なら4人）", min_value=1, max_value=99) = None,
         template: discord.Option(str, description="登録済みの編成テンプレート", autocomplete=template_choices, max_length=60) = None,
     ):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         try:
@@ -323,7 +321,7 @@ def register_slash_commands(client, app):
     async def save_template(ctx: discord.ApplicationContext,
                             name: discord.Option(str, description="登録名（同名なら上書き）", min_length=1, max_length=60),
                             event_id: discord.Option(str, description="元イベントID（省略するとBot設定の初期編成）") = None):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         try:
@@ -348,7 +346,7 @@ def register_slash_commands(client, app):
     @client.slash_command(name="f-templates", description="登録済み編成テンプレートの一覧")
     @discord.default_permissions(manage_guild=True)
     async def templates(ctx: discord.ApplicationContext, page: int = 1):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         try:
@@ -376,7 +374,7 @@ def register_slash_commands(client, app):
     @discord.default_permissions(manage_guild=True)
     async def delete_template(ctx: discord.ApplicationContext,
                               name: discord.Option(str, autocomplete=template_choices, max_length=60)):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         try:
@@ -394,7 +392,7 @@ def register_slash_commands(client, app):
     @client.slash_command(name="f-events", description="イベントのID・開催日時・投稿先・編成・状態を一覧表示")
     @discord.default_permissions(manage_guild=True)
     async def events(ctx: discord.ApplicationContext, page: int = 1, include_finished: bool = False):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         items = sorted((event for event in state.events if event.persistent
@@ -446,7 +444,7 @@ def register_slash_commands(client, app):
         end_after: discord.Option(int, description="開始何分後に終了するか", min_value=1, max_value=525600) = None,
         light_party_limit: discord.Option(int, description="小規模パーティ1組の定員（ゲストを含む）", min_value=1, max_value=99) = None,
     ):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         try:
@@ -519,7 +517,7 @@ def register_slash_commands(client, app):
     @discord.default_permissions(manage_guild=True)
     async def event_role(ctx: discord.ApplicationContext, event_id: str, role: discord.Role,
                          count: discord.Option(int, description="編成人数（0でこのロールを除外）", min_value=0, max_value=99)):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         try:
@@ -562,7 +560,7 @@ def register_slash_commands(client, app):
     @client.slash_command(name="f-event-cancel", description="イベントを取り消して募集・編成を停止")
     @discord.default_permissions(manage_guild=True)
     async def cancel_event(ctx: discord.ApplicationContext, event_id: str):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         try:
@@ -609,7 +607,7 @@ def register_slash_commands(client, app):
     @client.slash_command(name="f-timetable", description="時刻表を再取得し、募集開始前の自動募集インスタンスに最新設定を反映")
     @discord.default_permissions(manage_guild=True)
     async def timetable(ctx: discord.ApplicationContext):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         await ctx.defer(ephemeral=True)
@@ -627,7 +625,7 @@ def register_slash_commands(client, app):
     @client.slash_command(name="f-restart", description="全イベント終了後にパーティBotを再起動")
     @discord.default_permissions(manage_guild=True)
     async def restart(ctx: discord.ApplicationContext):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         await app.reboot(ctx)
@@ -635,7 +633,7 @@ def register_slash_commands(client, app):
     @client.slash_command(name="f-stop", description="パーティBotを停止")
     @discord.default_permissions(manage_guild=True)
     async def stop(ctx: discord.ApplicationContext):
-        if await state_for(ctx, operator=True) is None:
+        if await state_for(ctx) is None:
             return
         await ctx.respond("パーティBotを停止します")
         app.loop.cancel()
@@ -652,7 +650,7 @@ def register_slash_commands(client, app):
     @client.slash_command(name="f-fetch", description="進行中イベントを保持してサーバー設定を再取得")
     @discord.default_permissions(manage_guild=True)
     async def fetch(ctx: discord.ApplicationContext):
-        if await state_for(ctx, operator=True) is None:
+        if await state_for(ctx) is None:
             return
         await ctx.defer(ephemeral=True)
         await app.fetch()
@@ -661,7 +659,7 @@ def register_slash_commands(client, app):
     @client.slash_command(name="f-get-participant-data", description="参加履歴をCSVで取得")
     @discord.default_permissions(manage_guild=True)
     async def participant_data(ctx: discord.ApplicationContext):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         path = app.data_dir / "reactionLog" / f"{state.GUILD.name}.csv"
@@ -671,7 +669,7 @@ def register_slash_commands(client, app):
         await ctx.respond("年-月-日-時,ユーザーID,希望（l:ライト / h:高速）", file=discord.File(path), ephemeral=True)
 
     async def export_members(ctx, *, roles=False):
-        state = await state_for(ctx, operator=True)
+        state = await state_for(ctx)
         if state is None:
             return
         await ctx.defer(ephemeral=True)

@@ -369,10 +369,10 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
                 ctx.respond.assert_awaited_once()
                 self.assertTrue(ctx.respond.call_args.kwargs['ephemeral'])
 
-    async def test_formation_rejects_non_operator(self):
+    async def test_formation_accepts_discord_authorized_non_manager(self):
         command, ctx = await self.formation_command(operator=False)
         await command.callback(ctx, title='周回', starts_at='2030-01-02 21:00')
-        self.assertEqual(self.app.states[123].events, [])
+        self.assertEqual(len(self.app.states[123].events), 1)
         ctx.respond.assert_awaited_once()
 
     async def test_force_command_persists_selection_and_preserves_live_events(self):
@@ -400,20 +400,22 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.events, [live])
         await bot.close()
 
-    async def test_force_command_rejects_non_operator(self):
+    async def test_force_command_accepts_discord_authorized_non_manager(self):
         from party_bot.commands import register_slash_commands
         import discord
 
         await self.app.fetch()
+        self.app.get_schedule = AsyncMock(return_value=[
+            DefenseScheduleEntry(now_jst() + timedelta(hours=2), 2, False)])
         bot = discord.Bot()
         register_slash_commands(bot, self.app)
         command = next(c for c in bot.pending_application_commands if c.name == 'f-force')
         ctx = SimpleNamespace(guild=self.guild, author=SimpleNamespace(
-            guild_permissions=SimpleNamespace(manage_guild=False)), respond=AsyncMock())
+            guild_permissions=SimpleNamespace(manage_guild=False)), respond=AsyncMock(), defer=AsyncMock())
         await command.callback(ctx, force_id=2)
-        self.assertEqual(self.app.states[123].selected_force_ids, set())
+        self.assertEqual(self.app.states[123].selected_force_ids, {2})
         ctx.respond.assert_awaited_once()
-        self.assertFalse(self.app.selections_path.exists())
+        self.assertTrue(self.app.selections_path.exists())
         await bot.close()
 
 
