@@ -677,7 +677,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         party = LightParty(1, context=self.app.party_context(self.app.states[123], restored))
         self.assertEqual(party.limit, 4)
 
-    async def test_participation_removes_only_bot_reaction_and_bot_removal_does_not_withdraw_user(self):
+    async def test_participation_keeps_bot_reaction_and_bot_removal_does_not_withdraw_user(self):
         from party_bot.ui.reactions import handle_reaction
 
         event = await self.create()
@@ -691,11 +691,11 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         with patch('party_bot.ui.reactions.now_jst', return_value=event.recruit_at):
             await handle_reaction(self.app, reaction, user)
             await handle_reaction(self.app, reaction, self.client.user, remove=True)
-        message.remove_reaction.assert_awaited_once_with(state.RECRUITING_EMOJI, self.client.user)
+        message.remove_reaction.assert_not_awaited()
         self.assertEqual(event.recruiting_members, [user])
         self.assertIn('1', message_text(message.edit.call_args))
 
-    async def test_accepted_party_join_request_removes_bot_reaction(self):
+    async def test_party_join_request_keeps_bot_reaction(self):
         from party_bot.ui.reactions import handle_reaction
 
         event = await self.create()
@@ -708,8 +708,8 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         user = SimpleNamespace(id=100, roles=[self.roles[20], self.roles[10]])
         reaction = SimpleNamespace(message=party.message, emoji=state.RECRUITING_EMOJI, me=True)
         await handle_reaction(self.app, reaction, user)
-        party.message.remove_reaction.assert_awaited_once_with(state.RECRUITING_EMOJI, self.client.user)
-        party.message.remove_reaction.reset_mock()
+        party.joinRequest.assert_awaited_once_with(user)
+        party.message.remove_reaction.assert_not_awaited()
         party.joinRequest.return_value = False
         await handle_reaction(self.app, reaction, user)
         party.message.remove_reaction.assert_not_awaited()

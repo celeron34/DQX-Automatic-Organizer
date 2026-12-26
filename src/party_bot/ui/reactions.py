@@ -1,5 +1,4 @@
 """Route Discord reactions to their owning event, never a global party list."""
-import logging
 import discord
 from types import SimpleNamespace
 from party_bot.parties.models import LightParty
@@ -53,9 +52,7 @@ async def handle_raw_reaction(app, payload, *, remove=False):
             user = await state.GUILD.fetch_member(payload.user_id)
         except discord.NotFound:
             return
-    # Stored Message objects need not share the gateway cache's reaction state.
-    # Removing our own reaction is idempotent; never infer it from stale .me.
-    reaction = SimpleNamespace(message=message, emoji=payload.emoji, me=not remove)
+    reaction = SimpleNamespace(message=message, emoji=payload.emoji)
     await handle_reaction(app, reaction, user, remove=remove, received_at=received_at)
 
 
@@ -69,13 +66,6 @@ async def handle_reaction(app, reaction, user, *, remove=False, received_at=None
     event = find_event(guild, reaction.message)
     if event is None or not hasattr(user, 'roles'):
         return
-
-    async def remove_bot_reaction():
-        if getattr(reaction, 'me', False):
-            try:
-                await reaction.message.remove_reaction(reaction.emoji, app.client.user)
-            except discord.HTTPException:
-                logging.warning('Could not remove bot participation reaction', exc_info=True)
 
     async with event.mutation():
         if event.completed or event.failed_phase is not None or received_at >= event.ends_at:
@@ -97,14 +87,13 @@ async def handle_reaction(app, reaction, user, *, remove=False, received_at=None
                 return
             if reaction.message == event.recruiting_message:
                 if not any(p.isMember(user) for p in event.parties):
-                    accepted = await app.factories[guild.GUILD.id].auto_join(user, event)
-                    if accepted is not False:
-                        await remove_bot_reaction()
+                    await app.factories[guild.GUILD.id].auto_join(user, event)
             else:
                 party = search_party(reaction.message, event.parties)
                 if party:
-                    if await party.joinRequest(user):
-                        await remove_bot_reaction()
+                    # Keep the entry point available for further requests and
+                    # withdrawals. joinMember clears reactions when full.
+                    await party.joinRequest(user)
             return
         now = received_at
         if not event.recruit_at <= now < event.formation_at:
@@ -120,7 +109,6 @@ async def handle_reaction(app, reaction, user, *, remove=False, received_at=None
             if user in event.recruiting_members:
                 return
             event.recruiting_members.append(user)
-            await remove_bot_reaction()
         text = event.recruitment_template
         await reaction.message.edit(**message_box(recruitMessageReplace(text, event.starts_at, len(event.recruiting_members)), event=event))
         marker = ':red_square:' if remove else ':green_square:'

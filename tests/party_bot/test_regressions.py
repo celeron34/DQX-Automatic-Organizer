@@ -40,11 +40,37 @@ class RegressionTests(unittest.IsolatedAsyncioTestCase):
         with patch('party_bot.ui.reactions.now_jst', return_value=restored.recruit_at):
             await self.app.on_raw_reaction_add(payload)
             self.assertEqual(restored.recruiting_members, [self.member])
-            message.remove_reaction.assert_awaited_once_with(emoji, self.client.user)
+            message.remove_reaction.assert_not_awaited()
             await self.app.on_raw_reaction_remove(replace_payload(payload, user_id=999))
             self.assertEqual(restored.recruiting_members, [self.member])
             await self.app.on_raw_reaction_remove(payload)
+            self.assertEqual(restored.recruiting_members, [])
+            await self.app.on_raw_reaction_add(payload)
+            self.assertEqual(restored.recruiting_members, [self.member])
+            await self.app.on_raw_reaction_remove(payload)
         self.assertEqual(restored.recruiting_members, [])
+        message.remove_reaction.assert_not_awaited()
+
+    async def test_top_recruitment_keeps_bot_reaction_after_formation(self):
+        event = await self.create()
+        message = self.message(55, 1)
+        message.guild = self.guild
+        event.recruiting_message = message
+        event.parties = []
+        state = self.app.states[123]
+        payload = SimpleNamespace(guild_id=123, channel_id=1, message_id=55, user_id=100,
+                                  member=self.member, emoji=state.RECRUITING_EMOJI)
+        auto_join = AsyncMock()
+        with patch.object(self.app.factories[123], 'auto_join', auto_join), \
+                patch('party_bot.ui.reactions.now_jst', return_value=event.starts_at):
+            for result in (True, False, None):
+                with self.subTest(result=result):
+                    auto_join.return_value = result
+                    await self.app.on_raw_reaction_add(payload)
+                    auto_join.assert_awaited_with(self.member, event)
+                    await self.app.on_raw_reaction_remove(payload)
+                    message.remove_reaction.assert_not_awaited()
+        self.assertEqual(auto_join.await_count, 3)
 
     async def test_raw_unknown_messages_and_bots_do_not_fetch_members(self):
         await self.create()
@@ -91,7 +117,35 @@ class RegressionTests(unittest.IsolatedAsyncioTestCase):
         with patch('party_bot.ui.reactions.now_jst', return_value=event.starts_at):
             await self.app.on_raw_reaction_add(payload)
         party.joinRequest.assert_awaited_once_with(self.member)
-        party.message.remove_reaction.assert_awaited_once_with(payload.emoji, self.client.user)
+        party.message.remove_reaction.assert_not_awaited()
+
+    async def test_light_party_request_withdrawal_and_retry_keep_participation_reaction(self):
+        from party_bot.parties.models import LightParty, Participant
+
+        event = await self.create()
+        state = self.app.states[123]
+        owner = SimpleNamespace(id=101, mention='<@101>', display_name='リーダー')
+        party = LightParty(1, [Participant(owner, [])], context=self.app.party_context(state, event))
+        party.message = self.message(55, 1)
+        party.message.guild = self.guild
+        party.threadControlMessage = self.message(56, 1)
+        party.threadControlMessage.guild = self.guild
+        request = Mock(id=58, channel=SimpleNamespace(id=57), edit=AsyncMock())
+        party.thread = SimpleNamespace(id=57, send=AsyncMock(return_value=request))
+        event.parties = [party]
+        for message in (party.message, party.threadControlMessage):
+            with self.subTest(message_id=message.id):
+                payload = SimpleNamespace(guild_id=123, channel_id=1, message_id=message.id,
+                                          user_id=100, member=self.member, emoji=state.RECRUITING_EMOJI)
+                with patch('party_bot.ui.reactions.now_jst', return_value=event.starts_at):
+                    for _ in range(2):
+                        await self.app.on_raw_reaction_add(payload)
+                        self.assertEqual(list(party.joins.values()), [self.member])
+                        await self.app.on_raw_reaction_remove(payload)
+                        self.assertEqual(party.joins, {})
+                message.remove_reaction.assert_not_awaited()
+        self.assertEqual(party.thread.send.await_count, 4)
+        self.assertEqual(request.edit.await_count, 4)
 
     async def test_scraping_does_not_block_recruitment_or_start_duplicate_refreshes(self):
         event = await self.create()
