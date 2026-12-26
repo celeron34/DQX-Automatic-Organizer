@@ -164,6 +164,7 @@ class PartyApplication:
                             logging.exception('Could not restore event %s', event.event_id)
                     event.checkpoint = self.save_events
                 self._restored_guilds.add(guild_id)
+                self.schedulers[guild_id].discord_events.update_saved_events(state.events)
             state.checkpoint = self.save_events
             self.schedulers[guild_id].last_refresh = None
             settings = self.auto_schedule_store.get(guild_id)
@@ -216,10 +217,15 @@ class PartyApplication:
 
     def save_events(self):
         self.event_store.save(self.states)
+        for guild_id in self._restored_guilds:
+            discord_events = self.schedulers[guild_id].discord_events
+            discord_events.update_saved_events(self.states[guild_id].events)
+            discord_events.request_sync()
 
     def create_event(self, state, definition):
         event = state.add_event(definition)
         event.persistent = True
+        event.publish_to_discord = True
         event.checkpoint = self.save_events
         try:
             self.save_events()

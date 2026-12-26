@@ -83,7 +83,8 @@ class Guild:
                                  force_id=force_id, formation=formation)
             selected[key] = existing.get(key) or EventInstance(
                 definition,
-                scheduled=True, persistent=True, schedule_starts_at=entry.datetime, checkpoint=self.checkpoint)
+                scheduled=True, persistent=True, publish_to_discord=True,
+                schedule_starts_at=entry.datetime, checkpoint=self.checkpoint)
             self.update_auto_definition(selected[key], now)
             if key not in existing:
                 self.assign_event_color(selected[key], others=selected.values())

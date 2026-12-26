@@ -135,6 +135,7 @@ class EventInstance:
     created_channel: Any = None
     schedule_starts_at: datetime | None = None
     schedule_override: bool = False
+    publish_to_discord: bool = False
     feedback_threads: dict[int, int] = field(default_factory=dict)  # Thread ID to party number
     checkpoint: Any = field(default=lambda: None, repr=False, compare=False)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)

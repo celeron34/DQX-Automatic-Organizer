@@ -11,7 +11,8 @@ from party_bot.scheduler import EventScheduler
 class SchedulerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.now = datetime(2026, 11, 3, 12)
-        self.guild = Guild(1, SimpleNamespace(get_guild=lambda _: object()))
+        discord_guild = SimpleNamespace(id=1, fetch_scheduled_events=AsyncMock(return_value=[]))
+        self.guild = Guild(1, SimpleNamespace(get_guild=lambda _: discord_guild))
         self.guild.PARTY_LOG = SimpleNamespace(send=AsyncMock())
         self.guild.DEV_CH = None
         self.runtime = SimpleNamespace(get_guild=lambda: self.guild,

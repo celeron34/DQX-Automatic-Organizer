@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 from .events.party_event import run_scheduled_event, now_jst
+from .services.discord_events import DiscordEventSync
 
 
 class EventScheduler:
@@ -17,6 +18,7 @@ class EventScheduler:
         self._refresh_lock = asyncio.Lock()
         self._tick_lock = asyncio.Lock()
         self._refresh_task = None
+        self.discord_events = DiscordEventSync(guild)
 
     async def _background_refresh(self):
         try:
@@ -32,6 +34,7 @@ class EventScheduler:
                 await self._refresh_task
             except asyncio.CancelledError:
                 pass
+        await self.discord_events.close()
 
     async def refresh(self, now=None):
         now = now or now_jst()
@@ -45,6 +48,7 @@ class EventScheduler:
     async def tick(self, now=None):
         now = now or now_jst()
         async with self._tick_lock:
+            self.discord_events.request_sync()
             if self.last_refresh is None or now - self.last_refresh >= self.refresh_interval:
                 if self._refresh_task is None or self._refresh_task.done():
                     self._refresh_task = asyncio.create_task(self._background_refresh())

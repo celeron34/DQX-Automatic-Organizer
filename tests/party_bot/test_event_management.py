@@ -19,7 +19,6 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         test_application.ApplicationTests.setUp(self)
         self.now = datetime(2030, 1, 1, 12)
-        self.guild.me = object()
         self.guild.name = 'test'
         self.channels = {key: SimpleNamespace(id=key, guild=self.guild, send=AsyncMock(), fetch_message=AsyncMock())
                          for key in (1, 2, 3, 4, 9)}
@@ -490,12 +489,24 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.definition.force_id, 2)
         self.assertTrue(event.persistent)
         self.assertTrue(event.scheduled)
+        await self.app.schedulers[123].discord_events._task
+        self.guild.create_scheduled_event.assert_awaited_once()
+        fields = self.guild.create_scheduled_event.await_args.kwargs
+        remote = SimpleNamespace(id=1234, creator_id=self.guild.me.id,
+                                 status=discord.ScheduledEventStatus.scheduled, **fields,
+                                 edit=AsyncMock(), delete=AsyncMock())
+        self.guild.fetch_scheduled_events.return_value = [remote]
         restored, = await self.restart()
         self.assertEqual(restored.event_id, event.event_id)
         self.app.states[123].sync_schedule(entries, self.now)
+        await self.app.schedulers[123].discord_events._task
+        self.guild.create_scheduled_event.assert_awaited_once()
+        remote.edit.assert_not_awaited()
         self.assertEqual(len(self.app.states[123].events), 1)
         cancel, ctx = await self.command('f-event-cancel')
         await cancel.callback(ctx, event_id=restored.event_id[:8])
+        await self.app.schedulers[123].discord_events._task
+        remote.delete.assert_awaited_once()
         self.app.states[123].sync_schedule(entries, self.now)
         self.assertEqual(len(self.app.states[123].events), 1)
         self.assertTrue(self.app.states[123].events[0].cancelled)
@@ -507,10 +518,18 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         entries = [DefenseScheduleEntry(self.now + timedelta(hours=2), 2, False)]
         state.sync_schedule(entries, self.now)
         event, = state.events
+        await self.app.schedulers[123].discord_events._task
+        remote = SimpleNamespace(id=1234, creator_id=self.guild.me.id, edit=AsyncMock(),
+                                 status=discord.ScheduledEventStatus.scheduled,
+                                 **self.guild.create_scheduled_event.await_args.kwargs)
+        self.guild.fetch_scheduled_events.return_value = [remote]
         command, ctx = await self.command('f-event-edit')
         await command.callback(ctx, event_id=event.event_id[:8], starts_at='2030-01-01 16:00',
                                create_feedback_threads=True)
         state.sync_schedule(entries, self.now)
+        await self.app.schedulers[123].discord_events._task
+        remote.edit.assert_awaited_once_with(start_time=remote.start_time + timedelta(hours=2),
+                                            end_time=remote.end_time + timedelta(hours=2))
         self.assertEqual(state.events, [event])
         self.assertEqual(event.starts_at.hour, 16)
         self.assertEqual(event.schedule_key[0].hour, 14)
@@ -518,8 +537,43 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         state.sync_schedule([], self.now + timedelta(hours=4))
         self.assertEqual(state.events, [event])
 
+    async def test_discord_registration_recovers_after_lost_create_response(self):
+        async def create_then_time_out(**fields):
+            remote = SimpleNamespace(id=1234, creator_id=self.guild.me.id, edit=AsyncMock(),
+                                     status=discord.ScheduledEventStatus.scheduled, **fields)
+            self.guild.fetch_scheduled_events.return_value = [remote]
+            raise TimeoutError
+
+        self.guild.create_scheduled_event.side_effect = create_then_time_out
+        with self.assertLogs(level='ERROR'):
+            event = await self.create()
+            sync = self.app.schedulers[123].discord_events
+            await sync._task
+        self.assertTrue(event.persistent)
+        self.assertFalse(event.failed_phase)
+        with patch('party_bot.services.discord_events.monotonic', return_value=sync._retry_at + 1):
+            sync.request_sync()
+            await sync._task
+        self.guild.create_scheduled_event.assert_awaited_once()
+        self.guild.fetch_scheduled_events.return_value[0].edit.assert_not_awaited()
+
+    async def test_discord_registration_waits_for_guild_event_capacity(self):
+        events = [SimpleNamespace(id=index, description=None, status=discord.ScheduledEventStatus.scheduled)
+                  for index in range(100)]
+        self.guild.fetch_scheduled_events.return_value = events
+        await self.create()
+        sync = self.app.schedulers[123].discord_events
+        await sync._task
+        self.guild.create_scheduled_event.assert_not_awaited()
+        events.pop()
+        with patch('party_bot.services.discord_events.monotonic', return_value=sync._retry_at + 1):
+            sync.request_sync()
+            await sync._task
+        self.guild.create_scheduled_event.assert_awaited_once()
+
     async def test_store_write_failure_preserves_file_and_rejects_creation(self):
         await self.create()
+        await self.app.schedulers[123].discord_events._task
         before = self.app.event_store.path.read_bytes()
         state = self.app.states[123]
         with patch('party_bot.services.event_store.Path.replace', side_effect=OSError('disk full')):
@@ -527,6 +581,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
                 self.app.create_event(state, EventDefinition(title='失敗', starts_at=datetime(2030, 1, 3)))
         self.assertEqual(len(state.events), 1)
         self.assertEqual(self.app.event_store.path.read_bytes(), before)
+        self.guild.create_scheduled_event.assert_awaited_once()
 
     async def test_config_selection_is_authoritative_and_all_force_slots_can_be_enabled(self):
         configs = json.loads(self.config.read_text(encoding='utf-8'))

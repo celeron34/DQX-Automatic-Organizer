@@ -15,7 +15,7 @@ from party_bot.services.defense_schedule import now_jst
 from party_bot.services.defense_schedule import DefenseScheduleEntry
 from party_bot.services.settings import load_selections
 from party_bot.ui.reactions import handle_reaction
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 
 class ApplicationTests(unittest.IsolatedAsyncioTestCase):
@@ -33,7 +33,9 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.roles = {key: Mock(id=key, name=f'role{key}') for key in (10, 20, 30, 40, 50, 60)}
         for role in self.roles.values():
             role.name = f'role{role.id}'
-        self.guild = SimpleNamespace(id=123, get_role=lambda key: self.roles.get(key))
+        self.guild = SimpleNamespace(id=123, get_role=lambda key: self.roles.get(key),
+                                     me=SimpleNamespace(id=4242), fetch_scheduled_events=AsyncMock(return_value=[]),
+                                     create_scheduled_event=AsyncMock())
         self.client = SimpleNamespace(get_guild=lambda key: self.guild, get_channel=Mock(),
                                       get_emoji=lambda key: f'emoji{key}', user=object(),
                                       change_presence=AsyncMock(), close=AsyncMock())
@@ -418,6 +420,12 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
             await command.callback(ctx, title=' 防衛軍周回 ', starts_at='2030-01-02 21:00')
         state = self.app.states[123]
         event, = state.events
+        await self.app.schedulers[123].discord_events._task
+        jst = timezone(timedelta(hours=9))
+        self.guild.create_scheduled_event.assert_awaited_once_with(
+            name='防衛軍周回', start_time=datetime(2030, 1, 2, 21, tzinfo=jst),
+            end_time=datetime(2030, 1, 2, 22, tzinfo=jst), location='ドラゴンクエストX',
+            description=f'DQX募集ID: {event.event_id}')
         self.assertEqual(event.title, '防衛軍周回')
         self.assertEqual(event.starts_at, datetime(2030, 1, 2, 21))
         self.assertIsNone(event.definition.force_id)
