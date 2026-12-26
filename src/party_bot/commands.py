@@ -14,6 +14,7 @@ from .services.defense_schedule import now_jst
 from .services.settings import force_label
 from .services.formation_templates import FormationTemplate
 from .ui.setup import EventSetupView, AutoSetupView
+from .ui.views import RebootView
 
 
 def register_slash_commands(client, app):
@@ -648,13 +649,16 @@ def register_slash_commands(client, app):
         await ctx.respond(**message_box("開催予定・募集インスタンス情報を更新しました\n" + ("\n".join(lines) or "対象の予定はありません")),
                           ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
-    @client.slash_command(name="f-restart", description="全イベント終了後にパーティBotを再起動")
+    @client.slash_command(name="f-restart", description="終了待ち・即時・安定版を選んでパーティBotを再起動")
     @discord.default_permissions(manage_guild=True)
     async def restart(ctx: discord.ApplicationContext):
         state = await state_for(ctx)
         if state is None:
             return
-        await app.reboot(ctx)
+        await ctx.respond("再起動方法を選択してください。即時・安定版は進行中のイベントの終了を待ちません。"
+                          "安定版再起動はmainブランチへ切り替えます。",
+                          view=RebootView(context=app.view_context(state), user_id=ctx.author.id,
+                                          guild_id=ctx.guild.id), ephemeral=True)
 
     @client.slash_command(name="f-stop", description="パーティBotを停止")
     @discord.default_permissions(manage_guild=True)

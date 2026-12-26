@@ -1,4 +1,5 @@
 import asyncio
+import subprocess
 import unittest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -60,6 +61,65 @@ async def press(view, label, interaction):
 
 
 class ViewTests(unittest.IsolatedAsyncioTestCase):
+    def reboot_dialog(self):
+        _, _, context, _ = fixture()
+        view = views.RebootView(context=context, user_id=1, guild_id=123)
+        self.addCleanup(view.stop)
+        action = interaction(user(1), message=Mock())
+        action.guild = SimpleNamespace(id=123)
+        action.user.guild_permissions = SimpleNamespace(manage_guild=True)
+        return view, context, action
+
+    async def test_immediate_reboot_button_forces_restart_and_disables_choices(self):
+        view, context, action = self.reboot_dialog()
+        await press(view, 'すぐに再起動', action)
+        context.reboot.assert_awaited_once_with(force=True)
+        context.schedule_reboot.assert_not_called()
+        self.assertTrue(all(button.disabled for button in view.children))
+        self.assertTrue(view.is_finished())
+        await press(view, 'すぐに再起動', action)
+        context.reboot.assert_awaited_once()
+
+    async def test_scheduled_reboot_button_only_schedules(self):
+        view, context, action = self.reboot_dialog()
+        action.channel = SimpleNamespace(send=AsyncMock())
+        await press(view, '全イベント終了後に再起動', action)
+        context.schedule_reboot.assert_called_once_with(action.channel)
+        context.reboot.assert_not_awaited()
+        self.assertTrue(all(button.disabled for button in view.children))
+
+    async def test_discord_authorized_non_manager_can_select_stable_reboot(self):
+        view, context, action = self.reboot_dialog()
+        action.user.guild_permissions.manage_guild = False
+        await press(view, '安定版再起動', action)
+        context.reboot.assert_awaited_once_with(stable=True)
+        context.schedule_reboot.assert_not_called()
+        self.assertTrue(all(button.disabled for button in view.children))
+
+    async def test_stable_reboot_failure_reports_retry_instructions(self):
+        view, context, action = self.reboot_dialog()
+        action.followup = SimpleNamespace(send=AsyncMock())
+        error = subprocess.CalledProcessError(1, 'git')
+        context.reboot.side_effect = error
+        await press(view, '安定版再起動', action)
+        context.report_error.assert_called_once_with(error)
+        action.followup.send.assert_awaited_once()
+        self.assertIn('/f-restart', action.followup.send.call_args.args[0])
+
+    async def test_reboot_dialog_rechecks_owner_and_guild(self):
+        for change in ('owner', 'guild', 'dm'):
+            with self.subTest(change=change):
+                view, context, action = self.reboot_dialog()
+                if change == 'owner':
+                    action.user.id = 2
+                elif change == 'guild':
+                    action.guild.id = 999
+                else:
+                    action.guild = None
+                await press(view, 'すぐに再起動', action)
+                context.reboot.assert_not_awaited()
+                action.response.send_message.assert_awaited_once()
+
     async def test_role_management_is_not_part_of_party_ui(self):
         self.assertFalse(hasattr(views, 'RoleManageView'))
 

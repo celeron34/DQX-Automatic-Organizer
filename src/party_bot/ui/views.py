@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime as dt
 from typing import Any, Awaitable, Callable
 from time import monotonic
+import subprocess
 
 import discord
 from bot_common.messages import message_box
@@ -297,16 +298,51 @@ class RecruitView(EventView):
 
 
 class RebootView(discord.ui.View):
-    def __init__(self, *items, timeout=None, disable_on_timeout=True, context):
+    def __init__(self, *, context, user_id, guild_id):
         self.context = context
-        super().__init__(*items, timeout=timeout, disable_on_timeout=disable_on_timeout)
+        self.user_id = user_id
+        self.guild_id = guild_id
+        super().__init__(timeout=60, disable_on_timeout=True)
+
+    async def interaction_check(self, interaction):
+        if (self.is_finished() or interaction.guild is None or interaction.guild.id != self.guild_id
+                or interaction.user.id != self.user_id):
+            await interaction.response.send_message('この画面は開始したユーザーだけが操作できます', ephemeral=True)
+            return False
+        return True
+
+    async def finish(self, interaction, message):
+        self.disable_all_items()
+        self.stop()
+        await interaction.response.edit_message(content=message, view=self)
 
     @discord.ui.button(label='全イベント終了後に再起動', style=discord.ButtonStyle.green)
     async def scheduleReboot(self, button, interaction):
+        if not await self.interaction_check(interaction):
+            return
         self.context.schedule_reboot(interaction.channel)
-        self.disable_all_items()
-        await interaction.response.edit_message(view=self)
+        await self.finish(interaction, '進行中の全イベントが終了してから再起動します')
 
     @discord.ui.button(label='すぐに再起動', style=discord.ButtonStyle.red)
     async def justReboot(self, button, interaction):
-        await self.context.reboot(interaction)
+        await self.restart_now(interaction)
+
+    @discord.ui.button(label='安定版再起動', style=discord.ButtonStyle.red)
+    async def stableReboot(self, button, interaction):
+        await self.restart_now(interaction, stable=True)
+
+    async def restart_now(self, interaction, *, stable=False):
+        if not await self.interaction_check(interaction):
+            return
+        await self.finish(interaction, '安定版で再起動します' if stable else 'すぐに再起動します')
+        try:
+            if stable:
+                await self.context.reboot(stable=True)
+            else:
+                await self.context.reboot(force=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            self.context.report_error(error)
+            await interaction.followup.send(
+                '再起動に失敗しました。Botは継続稼働しています。'
+                '安定版の場合はmainブランチの有無と作業ツリーの変更を確認し、/f-restart で再試行してください。',
+                ephemeral=True)

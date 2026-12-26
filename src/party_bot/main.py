@@ -32,7 +32,7 @@ from .support_utils import (getCompatibleConfigValue, getDirectoryItems,
                             getRecruitingMessageDirectory, recruitMessageReplace,
                             printTraceback, checkRoleRight)
 from .ui.reactions import handle_reaction, handle_raw_reaction, search_party
-from .ui.views import ViewContext, ApproveView, DummyApproveView, PartyView, FormationTopView, RebootView
+from .ui.views import ViewContext, ApproveView, DummyApproveView, PartyView, FormationTopView
 
 
 class PartyApplication:
@@ -298,21 +298,33 @@ class PartyApplication:
         if not self.has_live_events():
             await self.reboot()
 
-    async def reboot(self, ctx=None):
-        if self.has_live_events():
+    async def reboot(self, ctx=None, *, force=False, stable=False):
+        if self._rebooting:
+            return
+        if not (force or stable) and self.has_live_events():
             self.schedule_reboot(getattr(ctx, "channel", True))
             if ctx:
                 await ctx.respond("進行中の全イベントが終了してから再起動します")
             return
-        if self._rebooting:
-            return
         self._rebooting = True
-        if ctx:
-            await ctx.respond("再起動します")
+        try:
+            if ctx:
+                await ctx.respond("安定版で再起動します" if stable else "再起動します")
+            if stable:
+                await asyncio.to_thread(
+                    subprocess.run, ['git', 'checkout', 'main'],
+                    cwd=Path(__file__).resolve().parents[2],
+                    check=True, capture_output=True, text=True)
+            self.launch_replacement()
+        except Exception:
+            self._rebooting = False
+            raise
+        await self.client.close()
+
+    def launch_replacement(self):
         launcher = Path(__file__).resolve().parents[2] / "main.py"
         command = [sys.executable, str(launcher)] if launcher.exists() else [sys.executable, "-m", "party_bot"]
         subprocess.Popen(command + self.cli_args)
-        await self.client.close()
 
     def save_selections(self):
         save_selections(self.selections_path, self.states)

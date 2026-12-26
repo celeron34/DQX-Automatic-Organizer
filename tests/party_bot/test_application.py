@@ -188,6 +188,99 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         popen.assert_not_called()
         self.assertIs(self.app.reboot_request, context.channel)
 
+    async def test_reboot_preserves_arguments_and_launches_only_once(self):
+        self.app.cli_args = ['--config', 'custom.json', '--data-dir', 'data']
+        with patch('party_bot.main.subprocess.Popen') as popen:
+            await self.app.reboot()
+            await self.app.reboot()
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.args[0][-4:], self.app.cli_args)
+        self.client.close.assert_awaited_once()
+
+    async def test_immediate_reboot_ignores_live_events_in_all_guilds(self):
+        await self.app.fetch()
+        self.app.states[123].add_event(EventDefinition(title='local', starts_at=now_jst()))
+        event = EventInstance(EventDefinition(title='other', starts_at=now_jst()), parties=[])
+        self.app.states[999] = SimpleNamespace(events=[event])
+        with patch('party_bot.main.subprocess.Popen') as popen:
+            await self.app.reboot(force=True)
+        popen.assert_called_once()
+        self.client.close.assert_awaited_once()
+        self.assertFalse(self.app.reboot_request)
+
+    async def test_stable_reboot_waits_for_checkout_before_launch_and_close(self):
+        self.app.cli_args = ['--config', 'custom.json']
+        self.app.states[123] = SimpleNamespace(events=[
+            EventInstance(EventDefinition(title='live', starts_at=now_jst()), parties=[])])
+        order = []
+
+        def checkout(*args, **kwargs):
+            order.append('checkout')
+            self.client.close.assert_not_awaited()
+
+        with patch('party_bot.main.subprocess.run', side_effect=checkout) as run, \
+                patch('party_bot.main.subprocess.Popen', side_effect=lambda *args: order.append('launch')) as popen:
+            await self.app.reboot(stable=True)
+            await self.app.reboot(stable=True)
+        self.assertEqual(order, ['checkout', 'launch'])
+        run.assert_called_once_with(['git', 'checkout', 'main'],
+                                    cwd=Path(__file__).resolve().parents[2],
+                                    check=True, capture_output=True, text=True)
+        self.assertEqual(popen.call_args.args[0][-2:], self.app.cli_args)
+        self.client.close.assert_awaited_once()
+
+    async def test_stable_checkout_failure_keeps_bot_open_and_allows_retry(self):
+        with patch('party_bot.main.subprocess.run', side_effect=subprocess.CalledProcessError(1, 'git')), \
+                patch('party_bot.main.subprocess.Popen') as popen:
+            with self.assertRaises(subprocess.CalledProcessError):
+                await self.app.reboot(stable=True)
+        popen.assert_not_called()
+        self.client.close.assert_not_awaited()
+        self.assertFalse(self.app._rebooting)
+        with patch('party_bot.main.subprocess.run') as run, patch('party_bot.main.subprocess.Popen') as popen:
+            await self.app.reboot(stable=True)
+        run.assert_called_once()
+        popen.assert_called_once()
+        self.client.close.assert_awaited_once()
+
+    async def test_restart_command_offers_choices_for_discord_authorized_user(self):
+        from party_bot.commands import register_slash_commands
+        from party_bot.ui.views import RebootView
+
+        await self.app.fetch()
+        bot = create_bot()
+        self.addAsyncCleanup(bot.close)
+        bot.pending_application_commands.clear()
+        register_slash_commands(bot, self.app)
+        command = next(c for c in bot.pending_application_commands if c.name == 'f-restart')
+        ctx = SimpleNamespace(guild=self.guild, author=SimpleNamespace(
+            id=42, guild_permissions=SimpleNamespace(manage_guild=True)), respond=AsyncMock())
+        with patch('party_bot.main.subprocess.Popen') as popen:
+            await command.callback(ctx)
+        popen.assert_not_called()
+        view = ctx.respond.call_args.kwargs['view']
+        self.addCleanup(view.stop)
+        self.assertIsInstance(view, RebootView)
+        self.assertEqual({button.label for button in view.children},
+                         {'全イベント終了後に再起動', 'すぐに再起動', '安定版再起動'})
+        self.assertTrue(ctx.respond.call_args.kwargs['ephemeral'])
+        ctx.respond.reset_mock()
+        ctx.author.guild_permissions.manage_guild = False
+        await command.callback(ctx)
+        self.assertIsInstance(ctx.respond.call_args.kwargs['view'], RebootView)
+        ctx.respond.call_args.kwargs['view'].stop()
+
+    async def test_reboot_launch_failure_keeps_bot_open_and_allows_retry(self):
+        with patch('party_bot.main.subprocess.Popen', side_effect=OSError('launch failed')):
+            with self.assertRaises(OSError):
+                await self.app.reboot()
+        self.assertFalse(self.app._rebooting)
+        self.client.close.assert_not_awaited()
+        with patch('party_bot.main.subprocess.Popen') as popen:
+            await self.app.reboot()
+        popen.assert_called_once()
+        self.client.close.assert_awaited_once()
+
     async def test_presence_clears_after_event_finishes(self):
         await self.app.fetch()
         now = now_jst()
