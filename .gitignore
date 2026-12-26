@@ -10,6 +10,10 @@ auto_schedules.json
 auto_schedules.json.tmp
 force_names.json
 force_names.json.tmp
+feedback_settings.json
+feedback_settings.json.tmp
+channel_settings.json
+channel_settings.json.tmp
 party_command_roles.json
 party_command_roles.json.tmp
 role_command_roles.json

@@ -47,11 +47,102 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         await command.callback(ctx, title='周回', starts_at='2030-01-02 21:00', **options)
         return self.app.states[123].events[-1]
 
+    async def test_admin_can_change_feedback_destination_and_forum_tag(self):
+        config = json.loads(self.config.read_text(encoding='utf-8'))
+        config[0]['channels']['party-feedback'] = 9
+        self.config.write_text(json.dumps(config), encoding='utf-8')
+        tag = SimpleNamespace(id=15, name='周回', moderated=False)
+        forum = self.channels[11] = Mock(
+            spec=discord.ForumChannel, id=11, guild=self.guild, available_tags=[tag],
+            get_tag=Mock(return_value=tag), flags=SimpleNamespace(require_tag=True),
+            permissions_for=Mock(return_value=discord.Permissions.all()))
+        command, ctx = await self.command('f-channels')
+        target_field, field, tag_field = command.options
+        self.assertEqual(field.channel_types, [discord.ChannelType.text, discord.ChannelType.category, discord.ChannelType.forum])
+        self.assertEqual([choice.value for choice in target_field.choices],
+                         ['party', 'recruit-log', 'party-log', 'develop', 'party-feedback'])
+        self.assertTrue(command.default_member_permissions.administrator)
+
+        ctx.author.guild_permissions = discord.Permissions(manage_guild=True)
+        await command.callback(ctx, target='party-feedback', channel=forum, tag='15')
+        self.assertIn('管理者権限', ctx.respond.await_args.args[0])
+        self.assertFalse(self.app.channel_settings_store.path.exists())
+
+        ctx.author.guild_permissions = discord.Permissions(administrator=True)
+        await command.callback(ctx)
+        self.assertIn('<#9>', ctx.respond.await_args.args[0])
+        await command.callback(ctx, target='party-feedback', channel=forum)
+        self.assertIn('タグ必須', ctx.respond.await_args.args[0])
+        self.assertFalse(self.app.channel_settings_store.path.exists())
+
+        self.app.channel_settings_store.legacy_feedback_path.write_text(
+            json.dumps({'123': {'channel_id': 10, 'tag_id': None}}), encoding='utf-8')
+        await self.app.fetch()
+        await command.callback(ctx, target='party-feedback')
+        self.assertIn('<#10>', ctx.respond.await_args.args[0])
+
+        choices = await tag_field.autocomplete(SimpleNamespace(
+            interaction=SimpleNamespace(guild=self.guild, user=ctx.author),
+            options={'target': 'party-feedback', 'channel': '11'}, value='周'))
+        self.assertEqual([(choice.name, choice.value) for choice in choices], [('周回', '15')])
+        await command.callback(ctx, target='party-feedback', channel=forum, tag=choices[0].value)
+        self.assertIn('<#11>', ctx.respond.await_args.args[0])
+        self.assertIn('周回」', ctx.respond.await_args.args[0])
+        self.assertEqual(json.loads(self.config.read_text(encoding='utf-8')), config)
+
+        await self.restart()
+        state = self.app.states[123]
+        setting = state.channel_settings['party-feedback']
+        self.assertEqual((setting.channel_id, setting.tag_id), (11, 15))
+        command, ctx = await self.command('f-channels')
+        ctx.author.guild_permissions = discord.Permissions(administrator=True)
+        text_channel = self.channels[12] = Mock(
+            spec=discord.TextChannel, id=12, guild=self.guild,
+            permissions_for=Mock(return_value=discord.Permissions.all()))
+        await command.callback(ctx, target='party-feedback', channel=text_channel)
+        await self.app.fetch()
+        setting = state.channel_settings['party-feedback']
+        self.assertEqual((setting.channel_id, setting.tag_id), (12, None))
+
+    async def test_channel_command_updates_default_recruitment_and_log_destinations(self):
+        command, ctx = await self.command('f-channels')
+        ctx.author.guild_permissions = discord.Permissions(administrator=True)
+        category = self.category()
+        destinations = {'party': category}
+        for channel_id, target in enumerate(('recruit-log', 'party-log', 'develop'), 31):
+            destinations[target] = self.channels[channel_id] = Mock(
+                spec=discord.TextChannel, id=channel_id, guild=self.guild,
+                permissions_for=Mock(return_value=discord.Permissions.all()))
+
+        await command.callback(ctx, channel=category)
+        self.assertIn('用途', ctx.respond.await_args.args[0])
+        await command.callback(ctx, target='party-log', channel=category)
+        self.assertIn('テキストチャンネル', ctx.respond.await_args.args[0])
+        self.assertFalse(self.app.channel_settings_store.path.exists())
+
+        state = self.app.states[123]
+        attributes = {'party': 'PARTY_CH', 'recruit-log': 'RECRUIT_LOG_CH',
+                      'party-log': 'PARTY_LOG', 'develop': 'DEV_CH'}
+        for target, destination in destinations.items():
+            await command.callback(ctx, target=target, channel=destination)
+            self.assertIs(getattr(state, attributes[target]), destination)
+        await command.callback(ctx)
+        message = ctx.respond.await_args.args[0]
+        for destination in destinations.values():
+            self.assertIn(f'<#{destination.id}>', message)
+
+        await self.restart()
+        state = self.app.states[123]
+        for target, destination in destinations.items():
+            self.assertIs(getattr(state, attributes[target]), destination)
+
     async def test_text_feedback_links_each_party_and_rounds_work_after_restart(self):
         config = json.loads(self.config.read_text(encoding='utf-8'))
-        config[0]['channels']['party-feedback'] = 11
+        config[0]['channels']['party-feedback'] = 9
         self.config.write_text(json.dumps(config), encoding='utf-8')
-        destination = self.channels[11] = Mock(spec=discord.TextChannel, id=11)
+        destination = self.channels[11] = Mock(
+            spec=discord.TextChannel, id=11, guild=self.guild,
+            permissions_for=Mock(return_value=discord.Permissions.all()))
         feedback_threads = [
             Mock(spec=discord.Thread, id=40 + number, jump_url=f'feedback/{number}',
                  send=AsyncMock(), edit=AsyncMock())
@@ -61,6 +152,9 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
                     for thread in feedback_threads]
         destination.send = AsyncMock(side_effect=starters)
         event = await self.create()
+        command, ctx = await self.command('f-channels')
+        ctx.author.guild_permissions = discord.Permissions(administrator=True)
+        await command.callback(ctx, target='party-feedback', channel=destination)
         event.definition.title = '防' * 100
         state = self.app.states[123]
         context = self.app.party_context(state, event)

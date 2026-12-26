@@ -23,7 +23,8 @@ from .parties.factory import PartyFactory
 from .parties.models import PartyContext, RoleInfo, Participant, Guest, LightParty, SpeedParty
 from .scheduler import EventScheduler
 from .services.defense_schedule import getTable, now_jst
-from .services.settings import load_selections, save_selections
+from .services.settings import (PARTY_CHANNEL_SETTINGS, ChannelSetting, ChannelSettingsStore,
+                                load_selections, save_selections)
 from .services.event_store import EventStore, decode, restore_runtime
 from .services.formation_templates import FormationTemplateStore
 from .services.auto_schedule import AutoScheduleSettings, AutoScheduleStore
@@ -46,6 +47,7 @@ class PartyApplication:
         self.formation_templates = FormationTemplateStore(self.data_dir / "formation_templates.json")
         self.auto_schedule_store = AutoScheduleStore(self.data_dir / "auto_schedules.json")
         self.force_names = ForceNameStore(self.data_dir / "force_names.json")
+        self.channel_settings_store = ChannelSettingsStore(self.data_dir / "channel_settings.json")
         self._restored_guilds = set()
         self._commit_reported = False
         self.browser_path = browser_path
@@ -98,13 +100,19 @@ class PartyApplication:
                 state.selected_force_ids = {None if value == 0 else value for value in force_ids}
             # Update configuration in place: live events and their contexts survive.
             state.GUILD = self.client.get_guild(guild_id)
-            for attr, key in (("PARTY_CH", "party"), ("PARTY_LOG", "party-log"),
-                              ("DEV_CH", "develop")):
-                setattr(state, attr, self.client.get_channel(info["channels"][key]))
-            state.RECRUIT_LOG_CH = self.client.get_channel(
-                getCompatibleConfigValue(info["channels"], "recruit-log", "recluit-log"))
-            state.feedback_channel_id = info["channels"].get("party-feedback")
-            state.feedback_tag_id = info.get("party_feedback_tag_id")
+            channels = info["channels"]
+            saved_channels = self.channel_settings_store.get(guild_id)
+            for target, (_, attribute) in PARTY_CHANNEL_SETTINGS.items():
+                setting = saved_channels.get(target)
+                if setting is None:
+                    if target == "party-feedback":
+                        setting = ChannelSetting(channels.get(target), info.get("party_feedback_tag_id"))
+                    elif target == "recruit-log":
+                        setting = ChannelSetting(getCompatibleConfigValue(channels, target, "recluit-log"))
+                    else:
+                        setting = ChannelSetting(channels[target])
+                channel = self.client.get_channel(setting.channel_id) if attribute and setting.channel_id else None
+                state.set_channel(target, setting, channel)
             state.recruitingMessageDirectory = getRecruitingMessageDirectory(
                 guild_id, root=str(self.data_dir / "guilds"))
             state.RECRUITING_EMOJI = self.client.get_emoji(

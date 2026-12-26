@@ -9,15 +9,29 @@ from typing import Union
 import discord
 from bot_common.messages import message_box
 from .events.definition import EventDefinition
-from .events.feedback import feedback_thread_title
+from .events.feedback import feedback_thread_title, validate_feedback_destination
 from .services.defense_schedule import now_jst
-from .services.settings import force_label
+from .services.settings import PARTY_CHANNEL_SETTINGS, ChannelSetting, force_label
 from .services.formation_templates import FormationTemplate
 from .ui.setup import EventSetupView, AutoSetupView
 from .ui.views import RebootView
+from .support_utils import markdownEsc
 
 
 def register_slash_commands(client, app):
+    async def feedback_tag_choices(ctx):
+        guild = ctx.interaction.guild
+        channel_id = ctx.options.get("channel")
+        if (ctx.options.get("target") != "party-feedback" or guild is None or channel_id is None
+                or not ctx.interaction.user.guild_permissions.administrator):
+            return []
+        channel = guild.get_channel(int(channel_id))
+        if not isinstance(channel, discord.ForumChannel):
+            return []
+        query = (ctx.value or "").casefold()
+        return [discord.OptionChoice(name=tag.name, value=str(tag.id))
+                for tag in channel.available_tags if query in tag.name.casefold()]
+
     async def template_choices(ctx):
         guild = ctx.interaction.guild
         if guild is None or guild.id not in app.states:
@@ -34,6 +48,17 @@ def register_slash_commands(client, app):
             return datetime.strptime(value, "%Y-%m-%d %H:%M")
         except ValueError:
             raise ValueError("日時は YYYY-MM-DD HH:MM 形式の日本時間で入力してください") from None
+
+    def validate_recruitment_channel(state, channel):
+        if channel.guild.id != state.GUILD.id:
+            raise ValueError("投稿先は同じサーバーのテキストチャンネルまたはカテゴリーを指定してください")
+        permissions = channel.permissions_for(channel.guild.me)
+        if isinstance(channel, discord.CategoryChannel) and not permissions.manage_channels:
+            raise ValueError("投稿先カテゴリーでBotにチャンネル管理の権限が必要です")
+        required = ("view_channel", "send_messages", "read_message_history", "add_reactions",
+                    "create_public_threads", "send_messages_in_threads")
+        if not all(getattr(permissions, name) for name in required):
+            raise ValueError("投稿先でBotに閲覧・投稿・履歴閲覧・リアクション追加・公開スレッド作成・スレッド投稿の権限が必要です")
 
     def validate_event(state, definition, channel=None):
         if not definition.is_configured:
@@ -60,15 +85,26 @@ def register_slash_commands(client, app):
         if len(definition.recruitment_text) > 1500:
             raise ValueError("募集文は1500文字以内で入力してください")
         if channel is not None:
-            if channel.guild.id != state.GUILD.id:
-                raise ValueError("投稿先は同じサーバーのテキストチャンネルまたはカテゴリーを指定してください")
-            permissions = channel.permissions_for(channel.guild.me)
-            if isinstance(channel, discord.CategoryChannel) and not permissions.manage_channels:
-                raise ValueError("投稿先カテゴリーでBotにチャンネル管理の権限が必要です")
-            required = ("view_channel", "send_messages", "read_message_history", "add_reactions",
-                        "create_public_threads", "send_messages_in_threads")
-            if not all(getattr(permissions, name) for name in required):
-                raise ValueError("投稿先でBotに閲覧・投稿・履歴閲覧・リアクション追加・公開スレッド作成・スレッド投稿の権限が必要です")
+            validate_recruitment_channel(state, channel)
+
+    def validate_channel_setting(state, target, channel, tag):
+        if target == "party-feedback":
+            return validate_feedback_destination(state, channel, tag)
+        if tag is not None:
+            raise ValueError("タグは感想投稿先のフォーラムに指定できます")
+        if target == "party":
+            if not isinstance(channel, (discord.TextChannel, discord.CategoryChannel)):
+                raise ValueError("募集先にテキストチャンネルまたはカテゴリーを指定してください")
+            validate_recruitment_channel(state, channel)
+            if channel.id == state.channel_settings["party-feedback"].channel_id:
+                raise ValueError("感想投稿先とは別のチャンネルを指定してください")
+        else:
+            if not isinstance(channel, discord.TextChannel) or channel.guild.id != state.GUILD.id:
+                raise ValueError("同じサーバーのテキストチャンネルを指定してください")
+            permissions = channel.permissions_for(state.GUILD.me)
+            if not (permissions.view_channel and permissions.send_messages):
+                raise ValueError("投稿先でBotにチャンネルの閲覧・投稿権限が必要です")
+        return ChannelSetting(channel.id)
 
     def find_event(state, event_id):
         matches = [event for event in state.events if event.persistent and event.event_id.startswith(event_id)]
@@ -390,6 +426,59 @@ def register_slash_commands(client, app):
         except OSError:
             logging.exception('Could not delete formation template')
             await event_error(ctx, "テンプレートを削除できませんでした。登録内容は変更していません")
+
+    @client.slash_command(name="f-channels", description="パーティBotのサーバー共通チャンネルを確認・設定")
+    @discord.default_permissions(administrator=True)
+    async def channels(
+        ctx: discord.ApplicationContext,
+        target: discord.Option(str, description="設定するチャンネルの用途",
+                               choices=[discord.OptionChoice(name=label, value=key)
+                                        for key, (label, _) in PARTY_CHANNEL_SETTINGS.items()]) = None,
+        channel: discord.Option(Union[discord.TextChannel, discord.CategoryChannel, discord.ForumChannel],
+                                description="投稿先に指定するチャンネル") = None,
+        tag: discord.Option(str, description="フォーラム投稿に付けるタグ", autocomplete=feedback_tag_choices) = None,
+    ):
+        state = await state_for(ctx)
+        if state is None:
+            return
+        if not ctx.author.guild_permissions.administrator:
+            await event_error(ctx, "チャンネル設定には管理者権限が必要です")
+            return
+        if target is not None and target not in PARTY_CHANNEL_SETTINGS:
+            await event_error(ctx, "設定するチャンネルの用途を候補から選択してください")
+            return
+        if channel is None and tag is not None:
+            await event_error(ctx, "タグを指定するときはフォーラムチャンネルも指定してください")
+            return
+        if channel is not None:
+            if target is None:
+                await event_error(ctx, "投稿先を設定するときはチャンネルの用途も選択してください")
+                return
+            try:
+                setting = validate_channel_setting(state, target, channel, tag)
+            except ValueError as error:
+                await event_error(ctx, error)
+                return
+            try:
+                app.channel_settings_store.save(state.GUILD.id, target, setting)
+            except (OSError, ValueError):
+                logging.exception("Could not save channel settings")
+                await event_error(ctx, "チャンネル設定を保存できませんでした")
+                return
+            state.set_channel(target, setting, channel)
+
+        lines = ["チャンネル設定を更新しました"] if channel is not None else []
+        for key in (target,) if target else PARTY_CHANNEL_SETTINGS:
+            setting = state.channel_settings[key]
+            label, _ = PARTY_CHANNEL_SETTINGS[key]
+            line = f"{label}　" + (f"<#{setting.channel_id}>" if setting.channel_id else "未設定")
+            if setting.tag_id is not None:
+                destination = state.GUILD.get_channel(setting.channel_id)
+                forum_tag = destination.get_tag(setting.tag_id) if isinstance(destination, discord.ForumChannel) else None
+                tag_name = markdownEsc(forum_tag.name) if forum_tag is not None else str(setting.tag_id)
+                line += f"（タグ「{tag_name}」）"
+            lines.append(line)
+        await ctx.respond("\n".join(lines), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @client.slash_command(name="f-rounds", description="感想スレッドのタイトルに周回数を登録・修正")
     async def rounds(ctx: discord.ApplicationContext,

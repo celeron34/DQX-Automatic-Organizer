@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from party_bot.parties.models import RoleInfo
 from party_bot.events.definition import EventDefinition, EventInstance
-from party_bot.services.settings import force_label
+from party_bot.services.settings import PARTY_CHANNEL_SETTINGS, force_label
 
 
 class Guild:
@@ -13,11 +13,10 @@ class Guild:
         self.GUILD:discord.Guild = client.get_guild(guild) # ギルド
 
         self.DEV_CH:discord.TextChannel = None # デベロッパーチャンネル
-        self.PARTY_CH:discord.TextChannel = None # 募集チャンネル
+        self.PARTY_CH:discord.TextChannel | discord.CategoryChannel = None # 募集チャンネル
         self.PARTY_LOG:discord.TextChannel = None # パーティログチャンネル
         self.RECRUIT_LOG_CH:discord.TextChannel = None # 募集ログチャンネル
-        self.feedback_channel_id: int | None = None
-        self.feedback_tag_id: int | None = None
+        self.channel_settings = {}
         self.recruitingMessageDirectory = f"guilds/{guild}/recruitingMessage"
 
         self.selected_force_ids: set[int | None] = set()
@@ -41,6 +40,12 @@ class Guild:
 
         self.ROLES:dict[discord.Role, RoleInfo] = None
 
+
+    def set_channel(self, target, setting, channel=None):
+        self.channel_settings[target] = setting
+        _, attribute = PARTY_CHANNEL_SETTINGS[target]
+        if attribute is not None:
+            setattr(self, attribute, channel)
 
     def add_event(self, definition: EventDefinition) -> EventInstance:
         if not definition.is_configured:

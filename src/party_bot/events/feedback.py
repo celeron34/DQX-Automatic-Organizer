@@ -2,6 +2,7 @@
 
 import discord
 
+from ..services.settings import ChannelSetting
 from ..support_utils import markdownEsc
 
 
@@ -14,24 +15,58 @@ def feedback_thread_title(event, party_number, count=None):
     return f"{prefix}{title}{suffix}"
 
 
+def feedback_forum_tag(channel, tag_id):
+    if tag_id is None:
+        if channel.flags.require_tag:
+            raise ValueError("タグ必須の感想フォーラムではタグを指定してください")
+        return None
+    tag = channel.get_tag(tag_id)
+    if tag is None:
+        raise ValueError("指定されたタグが感想フォーラムに見つかりません")
+    return tag
+
+
+def validate_feedback_destination(guild, channel, tag_query):
+    if (not isinstance(channel, (discord.TextChannel, discord.ForumChannel))
+            or channel.guild.id != guild.GUILD.id):
+        raise ValueError("同じサーバーのテキストまたはフォーラムチャンネルを指定してください")
+    if channel.id == getattr(guild.PARTY_CH, "id", None):
+        raise ValueError("募集先とは別のチャンネルを指定してください")
+    permissions = channel.permissions_for(guild.GUILD.me)
+    if not (permissions.view_channel and permissions.send_messages and permissions.send_messages_in_threads):
+        raise ValueError("投稿先でBotにチャンネルの閲覧・投稿・スレッド内投稿の権限が必要です")
+    if isinstance(channel, discord.TextChannel):
+        if not permissions.create_public_threads:
+            raise ValueError("テキストチャンネルでBotに公開スレッドの作成権限が必要です")
+        if tag_query is not None:
+            raise ValueError("タグはフォーラムチャンネルで指定できます")
+        return ChannelSetting(channel.id)
+
+    tag_id = None
+    if tag_query is not None:
+        query = tag_query.strip().casefold()
+        matches = [tag for tag in channel.available_tags if str(tag.id) == query or tag.name.casefold() == query]
+        if len(matches) != 1:
+            raise ValueError("指定したフォーラムのタグを候補から選択してください")
+        tag_id = matches[0].id
+    tag = feedback_forum_tag(channel, tag_id)
+    if tag is not None and tag.moderated and not permissions.manage_threads:
+        raise ValueError("このタグを付けるにはBotにスレッドの管理権限が必要です")
+    return ChannelSetting(channel.id, tag_id)
+
+
 async def post_party_feedback(guild, event):
-    if guild.feedback_channel_id is None:
+    settings = guild.channel_settings.get("party-feedback")
+    if settings is None or settings.channel_id is None:
         return
     parties = [party for party in event.parties or [] if party.thread is not None]
     if not parties:
         return
-    channel = guild.GUILD.get_channel(guild.feedback_channel_id)
+    channel = guild.GUILD.get_channel(settings.channel_id)
     forum = isinstance(channel, discord.ForumChannel)
     if not forum and not isinstance(channel, discord.TextChannel):
-        raise ValueError("channels.party-feedback に同じサーバーのテキストまたはフォーラムチャンネルを指定してください")
-    tags = []
-    if forum and guild.feedback_tag_id is not None:
-        tag = channel.get_tag(guild.feedback_tag_id)
-        if tag is None:
-            raise ValueError("party_feedback_tag_id のタグが感想フォーラムに見つかりません")
-        tags.append(tag)
-    if forum and channel.flags.require_tag and not tags:
-        raise ValueError("タグ必須の感想フォーラムでは party_feedback_tag_id を指定してください")
+        raise ValueError("感想の投稿先には同じサーバーのテキストまたはフォーラムチャンネルを指定してください")
+    tag = feedback_forum_tag(channel, settings.tag_id) if forum else None
 
     failures = []
     mentions = discord.AllowedMentions.none()
@@ -45,7 +80,7 @@ async def post_party_feedback(guild, event):
                    "周回数の登録・修正は `/f-rounds count:周回数` を使用してください。")
         try:
             if forum:
-                thread = await channel.create_thread(name=title, content=content, applied_tags=tags,
+                thread = await channel.create_thread(name=title, content=content, applied_tags=[tag] if tag else [],
                                                      allowed_mentions=mentions)
             else:
                 starter = await channel.send(f"**{markdownEsc(title)}**", allowed_mentions=mentions)
