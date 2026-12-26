@@ -560,6 +560,29 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.app.states[123].events), 1)
         self.assertTrue(self.app.states[123].events[0].cancelled)
 
+    async def test_timetable_publishes_existing_automatic_events_after_upgrade(self):
+        configs = json.loads(self.config.read_text(encoding="utf-8"))
+        configs[0]["force_ids"] = [2]
+        self.config.write_text(json.dumps(configs), encoding="utf-8")
+        starts_at = self.now + timedelta(hours=2)
+        future = {"id": "d" * 32, "title": "保存済みの自動募集", "starts_at": starts_at.isoformat(),
+                  "color": 0x445566, "scheduled": True, "force_id": 2, "publish_to_discord": False}
+        path = self.app.event_store.path
+        path.write_text(json.dumps({"123": [future]}), encoding="utf-8")
+        command, ctx = await self.command('f-timetable')
+        entry = DefenseScheduleEntry(starts_at, 2, False)
+
+        with patch('party_bot.main.getTable', return_value=[entry]):
+            await command.callback(ctx)
+        await self.app.schedulers[123].discord_events._task
+
+        self.guild.create_scheduled_event.assert_awaited_once()
+        self.assertEqual(self.guild.create_scheduled_event.await_args.kwargs["description"],
+                         f"DQX募集ID: {future['id']}")
+        saved, = json.loads(path.read_text(encoding="utf-8"))["123"]
+        self.assertEqual(saved["id"], future["id"])
+        self.assertTrue(saved["publish_to_discord"])
+
     async def test_editing_automatic_event_keeps_original_schedule_identity(self):
         await self.app.fetch()
         state = self.app.states[123]
@@ -614,6 +637,9 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         sync = self.app.schedulers[123].discord_events
         await sync._task
         self.guild.create_scheduled_event.assert_not_awaited()
+        command, ctx = await self.command('f-discord-event-sync')
+        await command.callback(ctx)
+        self.assertIn('1件が登録待ち', message_text(ctx.respond.call_args))
         events.pop()
         with patch('party_bot.services.discord_events.monotonic', return_value=sync._retry_at + 1):
             sync.request_sync()
@@ -642,6 +668,25 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.guild.create_scheduled_event.await_count, 2)
         self.guild.create_scheduled_event.assert_awaited_with(**fields)
 
+    async def test_forced_discord_sync_enrolls_only_future_legacy_events(self):
+        future = {"id": "a" * 32, "title": "既存の募集", "starts_at": "2030-01-02T21:00:00"}
+        completed = {"id": "b" * 32, "title": "取消済みの募集", "starts_at": "2030-01-03T21:00:00",
+                     "cancelled": True, "completed": True}
+        past = {"id": "c" * 32, "title": "終了した募集", "starts_at": "2020-01-01T21:00:00"}
+        path = self.app.event_store.path
+        path.write_text(json.dumps({"123": [future, completed, past]}), encoding="utf-8")
+
+        command, ctx = await self.command('f-discord-event-sync')
+        await command.callback(ctx)
+
+        self.guild.create_scheduled_event.assert_awaited_once()
+        fields = self.guild.create_scheduled_event.await_args.kwargs
+        self.assertEqual(fields["name"], future["title"])
+        self.assertEqual(fields["description"], f"DQX募集ID: {future['id']}")
+        self.assertIn('作成 1件', message_text(ctx.respond.call_args))
+        saved = json.loads(path.read_text(encoding="utf-8"))["123"]
+        self.assertEqual([item["id"] for item in saved if item["publish_to_discord"]], [future["id"]])
+
     async def test_forced_discord_sync_reports_failure_and_ignores_retry_delay(self):
         command, ctx = await self.command('f-discord-event-sync')
         self.guild.fetch_scheduled_events.side_effect = [TimeoutError(), []]
@@ -652,6 +697,14 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
             await command.callback(ctx)
         self.assertIn('強制同期が完了', message_text(ctx.respond.call_args))
         self.assertEqual(self.guild.fetch_scheduled_events.await_count, 2)
+
+    async def test_forced_discord_sync_reports_missing_discord_permission(self):
+        self.guild.fetch_scheduled_events.side_effect = discord.Forbidden(
+            SimpleNamespace(status=403, reason="Forbidden"), {"code": 50013, "message": "Missing Permissions"})
+        command, ctx = await self.command('f-discord-event-sync')
+        with self.assertLogs(level='ERROR'):
+            await command.callback(ctx)
+        self.assertIn('Botの「イベントの作成」権限', message_text(ctx.respond.call_args))
 
     async def test_forced_discord_sync_waits_for_background_sync(self):
         started = asyncio.Event()

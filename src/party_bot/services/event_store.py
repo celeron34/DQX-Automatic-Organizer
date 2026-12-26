@@ -18,7 +18,8 @@ def message_ref(message):
 def snapshot(event):
     if getattr(event, "recovery_snapshot", None) and not event.completed:
         data = dict(event.recovery_snapshot)
-        data.update(error=event.error, failed_phase=event.failed_phase.value, color=event.color)
+        data.update(error=event.error, failed_phase=event.failed_phase.value, color=event.color,
+                    publish_to_discord=event.publish_to_discord)
         return data
     definition = event.definition
     emoji = event.recruiting_emoji

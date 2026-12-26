@@ -102,6 +102,10 @@ class Guild:
                         and event.recruit_at <= now < event.ends_at))]
         retained_ids = {event.event_id for event in retained}
         retained.extend(event for event in selected.values() if event.event_id not in retained_ids)
+        for event in retained:
+            if (event.scheduled and event.persistent and not event.publish_to_discord
+                    and not event.completed and not event.cancelled and event.starts_at > now):
+                event.publish_to_discord = True
         self.events[:] = sorted(retained, key=lambda event: (event.starts_at, event.event_id))
         self.checkpoint()
 
