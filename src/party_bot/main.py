@@ -189,7 +189,8 @@ class PartyApplication:
             raise ValueError("テンプレートに削除済みロールがあります")
         definition = EventDefinition(formation=formation, formation_before=settings.formation_before, recruit_before=settings.recruit_before,
                                      remind_before=settings.remind_before or None, end_after=settings.end_after,
-                                     light_party_limit=settings.light_party_limit or (template.light_party_limit if template else 4))
+                                     light_party_limit=settings.light_party_limit or (template.light_party_limit if template else 4),
+                                     create_feedback_threads=settings.create_feedback_threads)
         if persist:
             self.auto_schedule_store.save(state.GUILD.id, settings)
         state.auto_settings = settings

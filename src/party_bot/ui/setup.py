@@ -109,9 +109,10 @@ class EventSetupView(SetupView):
             role = self.state.GUILD.get_role(role_id)
             roles.append(f'{role.name if role else "削除済みロール"}×{count}')
         start = d.starts_at.strftime('%Y-%m-%d %H:%M') if d.starts_at else '未設定（基本設定から入力）'
+        feedback = '作成する' if d.create_feedback_threads else '作成しない'
         return (f'イベント設定（保存するまで反映されません）\n名前: {d.title or "未設定"}\n開始: {start}（日本時間）\n'
                 f'編成時刻: 開始{d.formation_before}分前 / 募集: {d.recruit_before}分前 / リマインド: {str(d.remind_before)+"分前" if d.remind_before else "なし"} / 終了: {d.end_after}分後\n'
-                f'投稿先: <#{d.channel_id or self.state.PARTY_CH.id}> / 小規模定員: {d.light_party_limit}人\n'
+                f'投稿先: <#{d.channel_id or self.state.PARTY_CH.id}> / 小規模定員: {d.light_party_limit}人 / 報告スレッド: {feedback}\n'
                 f'編成: {", ".join(roles)[:450]}\n募集文: {d.recruitment_text[:200] or "Bot設定を使用"}')
 
     def apply_draft(self, definition):
@@ -200,6 +201,11 @@ class EventSetupView(SetupView):
         await interaction.response.send_modal(SetupModal(self, role.name[:40] + ' の人数', [
             ('編成人数（0で除外）', (self.definition.formation or {}).get(role.id, 1), True, False)], apply))
 
+    @discord.ui.button(label='報告スレッド切替', style=discord.ButtonStyle.gray, row=0)
+    async def toggle_feedback_threads(self, button, interaction):
+        self.definition = replace(self.definition, create_feedback_threads=not self.definition.create_feedback_threads)
+        await interaction.response.edit_message(**self.payload(), view=self)
+
     @discord.ui.button(label='この内容で保存', style=discord.ButtonStyle.success, row=4)
     async def commit(self, button, interaction):
         async def save():
@@ -217,10 +223,12 @@ class AutoSetupView(SetupView):
 
     def render(self):
         s = self.settings
+        feedback = '作成する' if s.create_feedback_threads else '作成しない'
         return (f'自動スケジュール設定（保存するまで反映されません）\n状態: {"有効" if s.enabled else "無効"}\n'
                 f'兵団ID: {", ".join(map(str,s.force_ids)) or "未選択"}（0は全兵団枠）\n取得間隔: {s.refresh_hours}時間\n'
                 f'編成時刻（手動作成の既定値）: 開始{s.formation_before}分前 / 募集: {s.recruit_before}分前 / リマインド: {str(s.remind_before)+"分前" if s.remind_before else "なし"} / 終了: {s.end_after}分後\n'
-                f'テンプレート: {s.template or "Bot設定"} / 小規模定員: {s.light_party_limit or "テンプレートまたは既定"}'
+                f'テンプレート: {s.template or "Bot設定"} / 小規模定員: {s.light_party_limit or "テンプレートまたは既定"}\n'
+                f'報告スレッドの既定値: {feedback}（自動・手動）'
                 + (f'\n取得停止理由: {self.load_error}' if self.load_error else ''))
 
     @discord.ui.button(label='兵団・取得間隔', style=discord.ButtonStyle.primary, row=0)
@@ -259,6 +267,11 @@ class AutoSetupView(SetupView):
     @discord.ui.button(label='有効／無効を切替', style=discord.ButtonStyle.gray, row=0)
     async def toggle(self, button, interaction):
         self.settings = replace(self.settings, enabled=not self.settings.enabled)
+        await interaction.response.edit_message(**self.payload(), view=self)
+
+    @discord.ui.button(label='報告スレッドの既定値を切替', style=discord.ButtonStyle.gray, row=0)
+    async def toggle_feedback_threads(self, button, interaction):
+        self.settings = replace(self.settings, create_feedback_threads=not self.settings.create_feedback_threads)
         await interaction.response.edit_message(**self.payload(), view=self)
 
     @discord.ui.button(label='この内容で保存', style=discord.ButtonStyle.success, row=4)

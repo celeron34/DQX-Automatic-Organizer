@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 import json
 from pathlib import Path
 
-from ..events.definition import EventDefinition, EventInstance, EventPhase, random_event_color
+from ..events.definition import DEFAULT_CREATE_FEEDBACK_THREADS, EventDefinition, EventInstance, EventPhase, random_event_color
 from ..parties.models import Guest, Participant, LightParty, SpeedParty
 
 
@@ -45,6 +45,7 @@ def snapshot(event):
             "recruit_before": definition.recruit_before, "remind_before": definition.remind_before,
             "end_after": definition.end_after,
             "light_party_limit": definition.light_party_limit,
+            "create_feedback_threads": definition.create_feedback_threads,
             "channel_id": definition.channel_id, "recruitment_text": definition.recruitment_text,
             "created_channel_id": event.created_channel.id if event.created_channel else None,
             "formation": definition.formation, "force_id": definition.force_id, "scheduled": event.scheduled,
@@ -70,6 +71,7 @@ def decode(data):
         title=data["title"], starts_at=starts_at,
         formation_before=data.get("formation_before", 10), recruit_before=data.get("recruit_before", 30), remind_before=data.get("remind_before", 15), end_after=end_after,
         light_party_limit=data.get("light_party_limit", 4),
+        create_feedback_threads=data.get("create_feedback_threads", DEFAULT_CREATE_FEEDBACK_THREADS),
         channel_id=data.get("channel_id"), recruitment_text=data.get("recruitment_text", ""),
         force_id=data.get("force_id"),
         formation={int(role): count for role, count in data["formation"].items()} if data.get("formation") is not None else None),

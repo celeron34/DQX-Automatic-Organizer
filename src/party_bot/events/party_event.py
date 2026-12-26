@@ -119,7 +119,8 @@ async def _process_phase(runtime, event, phase, now):
         member_sum = sum(party.membersNum() for party in event.parties or [])
         await guild.PARTY_LOG.send(f"{event.starts_at:%y/%m/%d %H:%M} {event.title} 最終参加数 {member_sum}")
         event.completed = True
-        await post_party_feedback(guild, event)
+        if event.definition.create_feedback_threads:
+            await post_party_feedback(guild, event)
 
 
 async def _form_parties(runtime, event, now):

@@ -126,7 +126,7 @@ def register_slash_commands(client, app):
             await ctx.respond(str(error), ephemeral=True)
             return None
 
-    @client.slash_command(name="f-auto-schedule", description="自動スケジュール・編成時刻の既定値を設定（引数なしで対話画面）")
+    @client.slash_command(name="f-auto-schedule", description="自動スケジュールと募集の既定値を設定（引数なしで対話画面）")
     @discord.default_permissions(manage_guild=True)
     async def auto_schedule(
         ctx: discord.ApplicationContext, enabled: bool = None,
@@ -138,6 +138,7 @@ def register_slash_commands(client, app):
         remind_before: discord.Option(int, description="開始何分前に通知（0でなし）", min_value=0, max_value=525600) = None,
         end_after: discord.Option(int, min_value=1, max_value=525600) = None,
         light_party_limit: discord.Option(int, description="小規模定員（0でテンプレート・既定値）", min_value=0, max_value=99) = None,
+        create_feedback_threads: discord.Option(bool, description="終了時に報告スレッドを作成するかの既定値") = None,
     ):
         state = await state_for(ctx)
         if state is None:
@@ -145,15 +146,17 @@ def register_slash_commands(client, app):
         settings = replace(state.auto_settings, force_ids=list(state.auto_settings.force_ids))
         if not state.force_ids_from_config:
             settings.force_ids = sorted(0 if value is None else value for value in state.selected_force_ids)
-        if all(v is None for v in (enabled, force_ids, refresh_hours, template, formation_before, recruit_before, remind_before, end_after, light_party_limit)):
+        updates = dict(enabled=enabled, refresh_hours=refresh_hours, formation_before=formation_before,
+                       recruit_before=recruit_before, remind_before=remind_before, end_after=end_after,
+                       create_feedback_threads=create_feedback_threads)
+        if all(v is None for v in (force_ids, template, light_party_limit, *updates.values())):
             view = AutoSetupView(state, ctx.author.id, settings, lambda value: app.configure_auto(state, value))
             await ctx.respond(**view.payload(), view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             return
         try:
             if force_ids is not None:
                 settings.force_ids = sorted({int(v.strip()) for v in force_ids.replace('，', ',').split(',') if v.strip()})
-            for name, value in (("formation_before", formation_before), ("enabled", enabled), ("refresh_hours", refresh_hours), ("recruit_before", recruit_before),
-                                ("remind_before", remind_before), ("end_after", end_after)):
+            for name, value in updates.items():
                 if value is not None:
                     setattr(settings, name, value)
             if template is not None:
@@ -311,6 +314,7 @@ def register_slash_commands(client, app):
         end_after: discord.Option(int, description="開始何分後に終了するか（既定60）", min_value=1, max_value=525600) = 60,
         light_party_limit: discord.Option(int, description="小規模パーティ定員（省略するとテンプレートの定員、未選択なら4人）", min_value=1, max_value=99) = None,
         template: discord.Option(str, description="登録済みの編成テンプレート", autocomplete=template_choices, max_length=60) = None,
+        create_feedback_threads: discord.Option(bool, description="終了時に報告スレッドを作成するか（省略でサーバーの既定値）") = None,
     ):
         state = await state_for(ctx)
         if state is None:
@@ -328,7 +332,9 @@ def register_slash_commands(client, app):
                 recruitment_text=recruitment_text, channel_id=channel.id if channel else None,
                 formation_before=state.auto_settings.formation_before if formation_before is None else formation_before,
                 recruit_before=recruit_before, remind_before=remind_before or None, end_after=end_after,
-                light_party_limit=limit, formation=formation)
+                light_party_limit=limit, formation=formation,
+                create_feedback_threads=(state.auto_settings.create_feedback_threads
+                                         if create_feedback_threads is None else create_feedback_threads))
             if title is None or starts_at is None:
                 async def save(draft):
                     selected_channel = state.GUILD.get_channel(draft.channel_id) if draft.channel_id else None
@@ -534,7 +540,8 @@ def register_slash_commands(client, app):
                         if event.remind_at else "なし")
             lines.append(f"募集 {event.recruit_at:%m/%d %H:%M}（{event.definition.recruit_before}分前） / "
                          f"編成 {event.formation_at:%m/%d %H:%M}（{event.definition.formation_before}分前） / 通知 {reminder} / 終了 {event.definition.end_after}分後")
-            lines.append(f"小規模パーティ定員: {event.definition.light_party_limit}人")
+            feedback = "作成する" if event.definition.create_feedback_threads else "作成しない"
+            lines.append(f"小規模パーティ定員: {event.definition.light_party_limit}人 / 報告スレッド: {feedback}")
             try:
                 formation = event.roles(state)
                 lines.append("編成: " + ", ".join(f"{info.name}×{info.count}" for info in formation.values())[:250])
@@ -559,13 +566,17 @@ def register_slash_commands(client, app):
         remind_before: discord.Option(int, description="開始何分前にリマインドするか（0で通知を解除）", min_value=0, max_value=525600) = None,
         end_after: discord.Option(int, description="開始何分後に終了するか", min_value=1, max_value=525600) = None,
         light_party_limit: discord.Option(int, description="小規模パーティ1組の定員（ゲストを含む）", min_value=1, max_value=99) = None,
+        create_feedback_threads: discord.Option(bool, description="終了時に報告スレッドを作成するか") = None,
     ):
         state = await state_for(ctx)
         if state is None:
             return
         try:
             event = find_event(state, event_id)
-            if all(value is None for value in (title, starts_at, recruitment_text, channel, formation_before, recruit_before, remind_before, end_after, light_party_limit)):
+            updates = dict(formation_before=formation_before, recruit_before=recruit_before,
+                           remind_before=remind_before, end_after=end_after, light_party_limit=light_party_limit,
+                           create_feedback_threads=create_feedback_threads)
+            if all(value is None for value in (title, starts_at, recruitment_text, channel, *updates.values())):
                 async def save(draft):
                     async with event.lock:
                         async with event.interaction_lock:
@@ -595,21 +606,11 @@ def register_slash_commands(client, app):
                             or event.parties is not None or event.failed_phase
                             or now_jst() >= event.recruit_at):
                         raise ValueError("編集できるのは募集開始前のイベントです。進行中イベントは /f-event-cancel で取り消せます")
-                    if all(value is None for value in (title, starts_at, recruitment_text, channel, formation_before, recruit_before, remind_before, end_after, light_party_limit)):
-                        raise ValueError("変更する項目を指定してください")
                     definition = replace(event.definition)
-                    if title is not None:
-                        definition.title = title.strip()
-                    if starts_at is not None:
-                        definition.starts_at = parse_time(starts_at)
-                    if recruitment_text is not None:
-                        definition.recruitment_text = "" if recruitment_text == "-" else recruitment_text
+                    definition.update(title=title, starts_at=parse_time(starts_at) if starts_at is not None else None,
+                                      recruitment_text="" if recruitment_text == "-" else recruitment_text, **updates)
                     if channel is not None:
                         definition.channel_id = channel.id
-                    for name, value in (("formation_before", formation_before), ("recruit_before", recruit_before), ("remind_before", remind_before),
-                                        ("end_after", end_after), ("light_party_limit", light_party_limit)):
-                        if value is not None:
-                            setattr(definition, name, None if name == "remind_before" and value == 0 else value)
                     validate_event(state, definition, channel)
                     original = event.definition
                     was_override = event.schedule_override

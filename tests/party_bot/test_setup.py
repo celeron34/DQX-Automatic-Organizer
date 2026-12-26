@@ -103,6 +103,8 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         await modal.callback(action)
         with patch.object(type(view._channels), 'values', new_callable=PropertyMock, return_value=[self.channels[9]]):
             await view.choose_channel(action)
+        await self.button(view, '報告スレッド切替', action)
+        self.assertIn('報告スレッド: 作成する', message_text(action.response.edit_message.call_args))
         self.assertEqual(self.app.states[123].events, [])
         await self.button(view, 'この内容で保存', action)
         event, = self.app.states[123].events
@@ -111,6 +113,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.definition.channel_id, 9)
         self.assertEqual(event.definition.light_party_limit, 6)
         self.assertEqual(event.definition.recruitment_text, '対話で募集 {count}人')
+        self.assertTrue(event.definition.create_feedback_threads)
         await self.button(view, 'この内容で保存', action)
         self.assertEqual(len(self.app.states[123].events), 1)
 
@@ -194,23 +197,31 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.app.states[123].events), 1)
 
     async def test_auto_slash_settings_persist_and_generate_template_based_events(self):
+        manual = await self.create()
+        self.assertFalse(manual.definition.create_feedback_threads)
         self.app.formation_templates.save(123, FormationTemplate('周回用', {10: 2}, 6))
         command, ctx = await self.command('f-auto-schedule')
         await command.callback(ctx, force_ids='2,3', refresh_hours=2, template='周回用',
-                               recruit_before=90, formation_before=20, remind_before=30, end_after=120)
+                               recruit_before=90, formation_before=20, remind_before=30, end_after=120,
+                               create_feedback_threads=True)
         await self.restart()
         state = self.app.states[123]
         self.assertEqual(state.selected_force_ids, {2, 3})
         self.assertEqual(self.app.schedulers[123].refresh_interval, timedelta(hours=2))
         state.sync_schedule([DefenseScheduleEntry(self.now + timedelta(hours=2), 2, False),
                              DefenseScheduleEntry(self.now + timedelta(hours=3), 4, False)], self.now)
-        event, = state.events
+        event, = (item for item in state.events if item.scheduled)
         self.assertEqual(event.definition.formation, {10: 2})
         self.assertEqual(event.definition.light_party_limit, 6)
         self.assertEqual(event.definition.recruit_before, 90)
         self.assertEqual(event.definition.remind_before, 30)
         self.assertEqual(event.definition.end_after, 120)
         self.assertEqual(event.definition.formation_before, 20)
+        self.assertTrue(event.definition.create_feedback_threads)
+        restored_manual = next(item for item in state.events if item.event_id == manual.event_id)
+        self.assertFalse(restored_manual.definition.create_feedback_threads)
+        self.assertTrue((await self.create()).definition.create_feedback_threads)
+        self.assertFalse((await self.create(create_feedback_threads=False)).definition.create_feedback_threads)
 
     async def test_auto_disable_removes_future_events_and_preserves_live_events(self):
         command, ctx = await self.command('f-auto-schedule')
@@ -233,6 +244,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         state.sync_schedule(entries, self.now)
         self.app.schedule_entries = entries
         future, live, edited, due = state.events
+        self.assertFalse(future.definition.create_feedback_threads)
         live.recruiting_message = self.message(55)
         edited.schedule_override = True
         due.definition.recruit_before = 525600
@@ -240,7 +252,8 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         identity = future.event_id, future.color
         self.app.formation_templates.save(123, FormationTemplate('変更用', {10: 3}, 6))
         with patch('party_bot.main.now_jst', return_value=self.now):
-            await command.callback(ctx, template='変更用', recruit_before=90, formation_before=20, remind_before=45, end_after=120)
+            await command.callback(ctx, template='変更用', recruit_before=90, formation_before=20, remind_before=45,
+                                   end_after=120, create_feedback_threads=True)
         self.assertEqual((future.event_id, future.color), identity)
         self.assertEqual(future.definition.formation, {10: 3})
         self.assertEqual(future.definition.light_party_limit, 6)
@@ -248,10 +261,17 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(future.remind_at, future.starts_at - timedelta(minutes=45))
         self.assertEqual(future.formation_at, future.starts_at - timedelta(minutes=20))
         self.assertEqual(future.ends_at, future.starts_at + timedelta(minutes=120))
+        self.assertTrue(future.definition.create_feedback_threads)
         for event, definition in zip((live, edited, due), original_definitions):
             self.assertIs(event.definition, definition)
         saved = json.loads(self.app.event_store.path.read_text(encoding='utf-8'))['123']
-        self.assertEqual(next(item for item in saved if item['id'] == future.event_id)['formation'], {'10': 3})
+        saved_future = next(item for item in saved if item['id'] == future.event_id)
+        self.assertEqual(saved_future['formation'], {'10': 3})
+        self.assertTrue(saved_future['create_feedback_threads'])
+        with patch('party_bot.main.now_jst', return_value=self.now):
+            await command.callback(ctx, create_feedback_threads=False)
+        self.assertFalse(future.definition.create_feedback_threads)
+        self.assertFalse(self.app.auto_schedule_store.get(123).create_feedback_threads)
 
     async def test_auto_dialog_updates_instances_and_adds_cached_force_slots(self):
         command, ctx = await self.command('f-auto-schedule')
@@ -265,10 +285,15 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         view = ctx.respond.call_args.kwargs['view']
         view.settings.force_ids = [2, 3]
         view.settings.recruit_before = 90
-        await self.button(view, 'この内容で保存', self.interaction())
+        action = self.interaction()
+        await self.button(view, '報告スレッドの既定値を切替', action)
+        self.assertIn('報告スレッドの既定値: 作成する', message_text(action.response.edit_message.call_args))
+        self.assertFalse(original.definition.create_feedback_threads)
+        await self.button(view, 'この内容で保存', action)
         self.assertEqual(len(state.events), 2)
         self.assertIs(state.events[0], original)
         self.assertTrue(all(event.definition.recruit_before == 90 for event in state.events))
+        self.assertTrue(all(event.definition.create_feedback_threads for event in state.events))
 
     async def test_timetable_refreshes_instances_with_latest_settings(self):
         command, ctx = await self.command('f-auto-schedule')

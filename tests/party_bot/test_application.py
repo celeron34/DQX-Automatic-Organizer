@@ -395,7 +395,8 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(option.name, option.required) for option in command.options],
                          [('title', False), ('starts_at', False), ('recruitment_text', False),
                           ('channel', False), ('formation_before', False), ('recruit_before', False), ('remind_before', False),
-                          ('end_after', False), ('light_party_limit', False), ('template', False)])
+                          ('end_after', False), ('light_party_limit', False), ('template', False),
+                          ('create_feedback_threads', False)])
         await bot.close()
 
     async def formation_command(self, *, operator=True):

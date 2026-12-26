@@ -151,7 +151,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         starters = [SimpleNamespace(create_thread=AsyncMock(return_value=thread))
                     for thread in feedback_threads]
         destination.send = AsyncMock(side_effect=starters)
-        event = await self.create()
+        event = await self.create(create_feedback_threads=True)
         command, ctx = await self.command('f-channels')
         ctx.author.guild_permissions = discord.Permissions(administrator=True)
         await command.callback(ctx, target='party-feedback', channel=destination)
@@ -206,7 +206,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         destination = self.channels[11] = Mock(
             spec=discord.ForumChannel, id=11, get_tag=Mock(return_value=tag),
             flags=SimpleNamespace(require_tag=True), create_thread=AsyncMock(return_value=feedback))
-        event = await self.create()
+        event = await self.create(create_feedback_threads=True)
         state = self.app.states[123]
         party = LightParty(1, context=self.app.party_context(state, event))
         party.thread = SimpleNamespace(id=21, parent_id=1, jump_url='party/1', send=AsyncMock())
@@ -220,6 +220,40 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(destination.create_thread.await_args.kwargs['applied_tags'], [tag])
         self.assertIn(party.thread.jump_url, destination.create_thread.await_args.kwargs['content'])
         self.assertIn(feedback.jump_url, party.thread.send.await_args.args[0])
+
+    async def test_event_feedback_setting_survives_restart_and_skips_posts_when_disabled(self):
+        config = json.loads(self.config.read_text(encoding='utf-8'))
+        config[0]['channels']['party-feedback'] = 11
+        self.config.write_text(json.dumps(config), encoding='utf-8')
+        destination = self.channels[11] = Mock(spec=discord.TextChannel, id=11, send=AsyncMock())
+        initially_disabled = await self.create(create_feedback_threads=False)
+        initially_enabled = await self.create(create_feedback_threads=True)
+        self.assertFalse(initially_disabled.definition.create_feedback_threads)
+        self.assertTrue(initially_enabled.definition.create_feedback_threads)
+        edit, ctx = await self.command('f-event-edit')
+        await edit.callback(ctx, event_id=initially_disabled.event_id, create_feedback_threads=True)
+        await edit.callback(ctx, event_id=initially_enabled.event_id, create_feedback_threads=False)
+        await edit.callback(ctx, event_id=initially_enabled.event_id, title='報告なし')
+
+        restored = {event.event_id: event for event in await self.restart()}
+        self.assertTrue(restored[initially_disabled.event_id].definition.create_feedback_threads)
+        event = restored[initially_enabled.event_id]
+        self.assertFalse(event.definition.create_feedback_threads)
+        listing, ctx = await self.command('f-events')
+        await listing.callback(ctx)
+        self.assertIn('報告スレッド: 作成しない', message_text(ctx.respond.call_args))
+
+        state = self.app.states[123]
+        party = LightParty(1, context=self.app.party_context(state, event))
+        party.thread = SimpleNamespace(id=21, parent_id=1, jump_url='party/1', send=AsyncMock())
+        event.parties = [party]
+        await advance_event(self.app.schedulers[123].runtime, event, event.ends_at)
+        self.assertTrue(event.completed)
+        self.assertIsNone(event.error)
+        self.assertEqual(event.feedback_threads, {})
+        state.PARTY_LOG.send.assert_awaited_once()
+        destination.send.assert_not_awaited()
+        party.thread.send.assert_not_awaited()
 
     async def restart(self):
         self.app = PartyApplication(self.client, config=self.config, data_dir=self.directory,
@@ -474,11 +508,13 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         state.sync_schedule(entries, self.now)
         event, = state.events
         command, ctx = await self.command('f-event-edit')
-        await command.callback(ctx, event_id=event.event_id[:8], starts_at='2030-01-01 16:00')
+        await command.callback(ctx, event_id=event.event_id[:8], starts_at='2030-01-01 16:00',
+                               create_feedback_threads=True)
         state.sync_schedule(entries, self.now)
         self.assertEqual(state.events, [event])
         self.assertEqual(event.starts_at.hour, 16)
         self.assertEqual(event.schedule_key[0].hour, 14)
+        self.assertTrue(event.definition.create_feedback_threads)
         state.sync_schedule([], self.now + timedelta(hours=4))
         self.assertEqual(state.events, [event])
 
@@ -690,7 +726,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         event = await self.create()
         data = json.loads(self.app.event_store.path.read_text(encoding='utf-8'))
         saved = data['123'][0]
-        for key in ('recruit_before', 'remind_before', 'end_after', 'formation_before'):
+        for key in ('recruit_before', 'remind_before', 'end_after', 'formation_before', 'create_feedback_threads'):
             saved.pop(key)
         saved['ends_at'] = '2030-01-02T23:00:00'
         self.app.event_store.path.write_text(json.dumps(data), encoding='utf-8')
@@ -699,6 +735,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored.definition.remind_before, 15)
         self.assertEqual(restored.definition.recruit_before, 30)
         self.assertEqual(restored.definition.formation_before, 10)
+        self.assertFalse(restored.definition.create_feedback_threads)
         self.assertEqual(restored.ends_at, datetime(2030, 1, 2, 23))
 
     async def test_light_capacity_can_be_created_edited_and_restored(self):

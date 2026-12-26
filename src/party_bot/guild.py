@@ -111,4 +111,5 @@ class Guild:
             event.definition,
             formation=dict(defaults.formation) if defaults.formation is not None else None,
             formation_before=defaults.formation_before, recruit_before=defaults.recruit_before, remind_before=defaults.remind_before,
-            end_after=defaults.end_after, light_party_limit=defaults.light_party_limit)
+            end_after=defaults.end_after, light_party_limit=defaults.light_party_limit,
+            create_feedback_threads=defaults.create_feedback_threads)

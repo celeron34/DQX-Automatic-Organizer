@@ -12,6 +12,9 @@ from uuid import uuid4
 from contextlib import asynccontextmanager
 
 
+DEFAULT_CREATE_FEEDBACK_THREADS = False
+
+
 def random_event_color():
     """Avoid very dark RGB channels so event accents remain visible."""
     return ((64 + randbelow(192)) << 16) | ((64 + randbelow(192)) << 8) | (64 + randbelow(192))
@@ -70,6 +73,7 @@ class EventDefinition:
     end_after: int = 60
     light_party_limit: int = 4
     formation: dict[int, int] | None = None
+    create_feedback_threads: bool = DEFAULT_CREATE_FEEDBACK_THREADS
 
     @property
     def is_configured(self) -> bool:
@@ -88,6 +92,7 @@ class EventDefinition:
         remind_before: int | None = None,
         end_after: int | None = None,
         light_party_limit: int | None = None,
+        create_feedback_threads: bool | None = None,
     ) -> None:
         """Update only supplied settings so Discord controls can configure incrementally."""
         if title is not None:
@@ -101,7 +106,8 @@ class EventDefinition:
         if force_id is not ...:
             self.force_id = force_id
         for name, value in (("formation_before", formation_before), ("recruit_before", recruit_before), ("remind_before", remind_before),
-                            ("end_after", end_after), ("light_party_limit", light_party_limit)):
+                            ("end_after", end_after), ("light_party_limit", light_party_limit),
+                            ("create_feedback_threads", create_feedback_threads)):
             if value is not None:
                 setattr(self, name, None if name == "remind_before" and value == 0 else value)
 

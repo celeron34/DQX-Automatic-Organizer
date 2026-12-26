@@ -3,6 +3,8 @@ from dataclasses import asdict, dataclass, field
 import json
 from pathlib import Path
 
+from ..events.definition import DEFAULT_CREATE_FEEDBACK_THREADS
+
 
 @dataclass
 class AutoScheduleSettings:
@@ -15,6 +17,7 @@ class AutoScheduleSettings:
     remind_before: int = 0
     end_after: int = 60
     light_party_limit: int | None = None
+    create_feedback_threads: bool = DEFAULT_CREATE_FEEDBACK_THREADS
 
     def validate(self):
         if type(self.enabled) is not bool:
@@ -35,6 +38,8 @@ class AutoScheduleSettings:
             raise ValueError("終了は開始1〜525600分後で指定してください")
         if self.light_party_limit is not None and (type(self.light_party_limit) is not int or not 1 <= self.light_party_limit <= 99):
             raise ValueError("小規模定員は1〜99人で指定してください")
+        if type(self.create_feedback_threads) is not bool:
+            raise ValueError("報告スレッドは作成するか作成しないかを指定してください")
 
 
 class AutoScheduleStore:
