@@ -223,12 +223,29 @@ class PartyApplication:
         except OSError:
             logging.exception('Automatic settings saved, but event history could not be updated')
 
-    def save_events(self):
+    def save_events(self, *, defer_discord_sync_for=None):
         self.event_store.save(self.states)
         for guild_id in self._restored_guilds:
             discord_events = self.schedulers[guild_id].discord_events
             discord_events.update_saved_events(self.states[guild_id].events)
-            discord_events.request_sync()
+            if guild_id != defer_discord_sync_for:
+                discord_events.request_sync()
+
+    def enroll_existing_discord_events(self, state):
+        now = now_jst()
+        pending = [event for event in state.events
+                   if event.persistent and not event.publish_to_discord and not event.completed
+                   and not event.cancelled and event.starts_at > now]
+        if not pending:
+            return
+        for event in pending:
+            event.publish_to_discord = True
+        try:
+            self.save_events(defer_discord_sync_for=state.GUILD.id)
+        except Exception:
+            for event in pending:
+                event.publish_to_discord = False
+            raise
 
     def create_event(self, state, definition):
         event = state.add_event(definition)

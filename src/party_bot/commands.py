@@ -808,11 +808,27 @@ def register_slash_commands(client, app):
         if state is None:
             return
         await ctx.defer(ephemeral=True)
-        synced = await app.schedulers[state.GUILD.id].discord_events.force_sync()
-        if synced:
-            await ctx.respond("Discordイベントの強制同期が完了しました。", ephemeral=True)
+        try:
+            app.enroll_existing_discord_events(state)
+        except OSError:
+            logging.exception("Could not save existing recruitment events for Discord sync")
+            await event_error(ctx, "募集予定の保存に失敗したため、強制同期を中止しました。")
+            return
+        result = await app.schedulers[state.GUILD.id].discord_events.force_sync()
+        counts = (f"同期対象 {result.targets}件 / 作成 {result.created}件 / "
+                  f"更新 {result.updated}件 / 削除 {result.deleted}件")
+        if result.complete:
+            await ctx.respond(f"Discordイベントの強制同期が完了しました。\n{counts}", ephemeral=True)
         else:
-            await event_error(ctx, "Discordイベントの同期を完了できませんでした。未反映分は定期処理で再試行します。")
+            lines = ["Discordイベントの同期を完了できませんでした。", counts]
+            if result.permission_denied:
+                lines.append("Discordから権限不足が返されました。Botの「イベントの作成」権限を確認してください。")
+            if result.waiting_for_capacity:
+                lines.append(f"Discordサーバーのイベント枠が満杯のため、{result.waiting_for_capacity}件が登録待ちです。")
+            if result.api_error:
+                lines.append("Discord APIとの通信または予定の更新に失敗しました。詳細はBotのログに記録しました。")
+            lines.append("未反映分は定期処理で再試行します。")
+            await event_error(ctx, "\n".join(lines))
 
     @client.slash_command(name="f-timetable", description="時刻表を再取得し、募集開始前の自動募集インスタンスに最新設定を反映")
     @discord.default_permissions(manage_guild=True)

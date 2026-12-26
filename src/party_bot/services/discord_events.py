@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 
@@ -59,6 +60,21 @@ def _event_description(event, state):
     return "\n\n".join(sections)
 
 
+@dataclass
+class DiscordEventSyncResult:
+    targets: int
+    created: int = 0
+    updated: int = 0
+    deleted: int = 0
+    waiting_for_capacity: int = 0
+    api_error: bool = False
+    permission_denied: bool = False
+
+    @property
+    def complete(self):
+        return not (self.waiting_for_capacity or self.api_error or self.permission_denied)
+
+
 class DiscordEventSync:
     def __init__(self, state):
         self.state = state
@@ -67,6 +83,7 @@ class DiscordEventSync:
         self._applied = None
         self._last_attempt = None
         self._retry_at = 0
+        self._force_waiters = 0
 
     def update_saved_events(self, events):
         self._saved = {
@@ -85,7 +102,7 @@ class DiscordEventSync:
             return
         now = datetime.now(JST)
         desired = {event_id: fields for event_id, fields in self._saved.items() if fields["end_time"] > now}
-        if not force and (desired == self._applied
+        if not force and (self._force_waiters or desired == self._applied
                           or (desired == self._last_attempt and monotonic() < self._retry_at)):
             return
         try:
@@ -98,8 +115,12 @@ class DiscordEventSync:
 
     async def force_sync(self):
         """Wait for the current sync, then reconcile against a fresh Discord listing."""
-        while self._task is not None and not self._task.done():
-            await asyncio.shield(self._task)
+        self._force_waiters += 1
+        try:
+            while self._task is not None and not self._task.done():
+                await asyncio.shield(self._task)
+        finally:
+            self._force_waiters -= 1
         return await asyncio.shield(self.request_sync(force=True))
 
     async def close(self):
@@ -113,28 +134,31 @@ class DiscordEventSync:
     async def _sync(self, desired):
         guild = self.state.GUILD
         self._applied = None
-        synced = False
+        result = DiscordEventSyncResult(targets=len(desired))
         try:
-            synced = await self._reconcile(guild, desired)
-            if synced:
+            await self._reconcile(guild, desired, result)
+            if result.complete:
                 self._applied = desired
+        except discord.Forbidden:
+            result.permission_denied = True
+            logging.exception("Discord scheduled event permissions denied for guild %s", guild.id)
         except Exception:
+            result.api_error = True
             logging.exception("Could not sync Discord scheduled events for guild %s", guild.id)
         finally:
             self._retry_at = monotonic() + RETRY_SECONDS
         # A save may have changed the desired schedule during an HTTP request.
         self._task = None
         self.request_sync()
-        return synced
+        return result
 
-    async def _reconcile(self, guild, desired):
+    async def _reconcile(self, guild, desired, result):
         remote_events = [
             event for event in await guild.fetch_scheduled_events(with_user_count=False)
             if event.status in LIVE_STATUSES
         ]
         available_slots = EVENT_LIMIT - len(remote_events)
         linked = {}
-        synced = True
         for remote in sorted(remote_events, key=lambda event: event.id):
             # The description survives a lost create response or a restart before the next sync.
             match = RECRUITMENT_ID.search(remote.description or "")
@@ -148,13 +172,14 @@ class DiscordEventSync:
                 continue  # Discord automatically ends external events.
             try:
                 await remote.delete()
+                result.deleted += 1
             except discord.NotFound:
                 pass
             except discord.Forbidden:
                 raise
             except discord.HTTPException:
                 logging.exception("Could not delete Discord scheduled event %s", remote.id)
-                synced = False
+                result.api_error = True
                 continue
             available_slots += 1
 
@@ -168,15 +193,16 @@ class DiscordEventSync:
                     changes = {field: value for field, value in editable.items() if getattr(remote, field) != value}
                     if changes:
                         await remote.edit(**changes)
+                        result.updated += 1
                 elif fields["start_time"] > datetime.now(JST):
                     if available_slots <= 0:
-                        synced = False
+                        result.waiting_for_capacity += 1
                         continue
                     await guild.create_scheduled_event(**fields, location="ドラゴンクエストX")
                     available_slots -= 1
+                    result.created += 1
             except discord.Forbidden:
                 raise
             except discord.HTTPException:
                 logging.exception("Could not publish Discord scheduled event for recruitment %s", event_id)
-                synced = False
-        return synced
+                result.api_error = True
