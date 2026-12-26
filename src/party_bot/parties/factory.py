@@ -45,7 +45,8 @@ class PartyFactory:
         party.threadControlMessage = await party.thread.send(view=PartyView(
             context=self.view_context(event),
             duration=max(1, (event.ends_at - now_jst()).total_seconds())))
-        await party.message.add_reaction(event.recruitment_emoji(self.guild))
+        if party.membersNum() < party.limit:
+            await party.message.add_reaction(event.recruitment_emoji(self.guild))
         event.parties.append(party)
         return party
 

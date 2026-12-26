@@ -7,6 +7,7 @@ import discord
 
 from ..events.definition import DEFAULT_CREATE_FEEDBACK_THREADS, EventDefinition, EventInstance, EventPhase, random_event_color
 from ..parties.models import Guest, Participant, LightParty, SpeedParty
+from .recruitment_reactions import sync_recruitment_reaction
 
 
 def message_ref(message):
@@ -180,6 +181,12 @@ async def restore_runtime(app, state, event, data):
                 party.alliance = parties.get(saved.get("alliance"))
     if event.failed_phase is not None:
         return
+    emoji = event.recruitment_emoji(state)
+    if event.recruiting_message is not None:
+        await sync_recruitment_reaction(event.recruiting_message, emoji, app.client.user, refresh=False)
+    for party in event.parties or []:
+        if isinstance(party, LightParty) and party.message is not None and party.membersNum() < party.limit:
+            await sync_recruitment_reaction(party.message, emoji, app.client.user, refresh=False)
     from ..services.defense_schedule import now_jst
     from ..ui.views import ApproveView, FormationTopView, PartyView
     duration = max(1, (event.ends_at - now_jst()).total_seconds())

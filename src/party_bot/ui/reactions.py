@@ -3,6 +3,7 @@ import discord
 from types import SimpleNamespace
 from party_bot.parties.models import LightParty
 from party_bot.services.defense_schedule import now_jst
+from party_bot.services.recruitment_reactions import sync_recruitment_reaction
 from party_bot.support_utils import recruitMessageReplace
 from .views import DummyApproveView
 from bot_common.messages import message_box
@@ -71,47 +72,45 @@ async def handle_reaction(app, reaction, user, *, remove=False, received_at=None
     async with event.mutation():
         if event.completed or event.failed_phase is not None or received_at >= event.ends_at:
             return
+        message = reaction.message
+        emoji = event.recruitment_emoji(guild)
         if event.parties is not None:
+            party = search_party(message, event.parties)
+            is_recruitment_post = message == event.recruiting_message
             if remove:
-                party = search_party(reaction.message, event.parties)
                 if party:
-                    for message, member in list(party.joins.items()):
+                    for request, member in list(party.joins.items()):
                         if user == member:
-                            del party.joins[message]
-                            await message.edit(**message_box(f'{user.display_name} が参加取り下げ', event=event), view=DummyApproveView())
+                            del party.joins[request]
+                            await request.edit(**message_box(f'{user.display_name} が参加取り下げ', event=event), view=DummyApproveView())
+            elif guild.MEMBER_ROLE not in user.roles or not (set(user.roles) & event.roles(guild).keys()):
+                await message.remove_reaction(emoji, user)
                 return
-            if guild.MEMBER_ROLE not in user.roles or not (set(user.roles) & event.roles(guild).keys()):
-                await reaction.message.remove_reaction(reaction.emoji, user)
+            elif any(p.isMember(user) for p in event.parties if not isinstance(p, LightParty)):
+                await message.remove_reaction(emoji, user)
                 return
-            if any(p.isMember(user) for p in event.parties if not isinstance(p, LightParty)):
-                await reaction.message.remove_reaction(reaction.emoji, user)
-                return
-            if reaction.message == event.recruiting_message:
+            elif is_recruitment_post:
                 if not any(p.isMember(user) for p in event.parties):
                     await app.factories[guild.GUILD.id].auto_join(user, event)
-            else:
-                party = search_party(reaction.message, event.parties)
-                if party:
-                    # Keep the entry point available for further requests and
-                    # withdrawals. joinMember clears reactions when full.
-                    await party.joinRequest(user)
+            elif party:
+                await party.joinRequest(user)
+            if is_recruitment_post or (party and message == party.message and party.membersNum() < party.limit):
+                await sync_recruitment_reaction(message, emoji, app.client.user)
             return
-        now = received_at
-        if not event.recruit_at <= now < event.formation_at:
+        if not event.recruit_at <= received_at < event.formation_at:
             return
-        if remove:
-            if user not in event.recruiting_members:
-                return
+        if not remove and (guild.MEMBER_ROLE not in user.roles or not (set(user.roles) & event.roles(guild).keys())):
+            await message.remove_reaction(emoji, user)
+            return
+        await sync_recruitment_reaction(message, emoji, app.client.user)
+        if remove and user in event.recruiting_members:
             event.recruiting_members.remove(user)
-        else:
-            if guild.MEMBER_ROLE not in user.roles or not (set(user.roles) & event.roles(guild).keys()):
-                await reaction.message.remove_reaction(reaction.emoji, user)
-                return
-            if user in event.recruiting_members:
-                return
+        elif not remove and user not in event.recruiting_members:
             event.recruiting_members.append(user)
+        else:
+            return
         text = event.recruitment_template
-        await reaction.message.edit(**message_box(recruitMessageReplace(text, event.starts_at, len(event.recruiting_members)), event=event))
+        await message.edit(**message_box(recruitMessageReplace(text, event.starts_at, len(event.recruiting_members)), event=event))
         marker = ':red_square:' if remove else ':green_square:'
         log = received_at.strftime('[%y-%m-%d %H:%M:%S.%f]') + f' {marker} {user.display_name} '
         if not remove and guild.LIGHT_PARTY_ROLE in user.roles:

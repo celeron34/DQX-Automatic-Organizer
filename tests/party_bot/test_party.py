@@ -169,6 +169,16 @@ class PartyModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.parties, [party])
         party.message.delete.assert_not_awaited()
         party.thread.delete.assert_not_awaited()
+        party.message.add_reaction.assert_not_awaited()
+
+    async def test_removing_member_from_full_party_restores_participation_reaction(self):
+        event, guild, context = fixture()
+        owner = member(1)
+        players = [Participant(owner, set()), Participant(member(2), set()), Guest(), Guest()]
+        party = attach_messages(LightParty(1, players, context=context))
+        event.parties = [party]
+        await party.removeMember(owner)
+        party.message.add_reaction.assert_awaited_once_with(guild.RECRUITING_EMOJI)
 
     async def test_speed_party_uses_role_capacity_and_handles_empty_slots(self):
         _, _, context = fixture()

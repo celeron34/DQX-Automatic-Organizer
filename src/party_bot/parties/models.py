@@ -208,6 +208,7 @@ class LightParty(Party):
         participant = next((p for p in self.members if p.user == user), None)
         if participant is None:
             return False
+        was_full = self.membersNum() == self.limit
         self.members.remove(participant)
         if self.isEmpty():
             await self.delete()
@@ -218,7 +219,8 @@ class LightParty(Party):
             await self.leaveAllianceParty()
         if self.message:
             await self.message.edit(**message_box(self.getPartyMessage(self.context.roles), event=self.context.event))
-            await self.message.add_reaction(self.context.recruitment_emoji)
+            if was_full:
+                await self.message.add_reaction(self.context.recruitment_emoji)
         return True
 
     async def delete(self):

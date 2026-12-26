@@ -974,7 +974,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         party = LightParty(1, context=self.app.party_context(self.app.states[123], restored))
         self.assertEqual(party.limit, 4)
 
-    async def test_participation_keeps_bot_reaction_and_bot_removal_does_not_withdraw_user(self):
+    async def test_first_participation_removes_only_bot_reaction(self):
         from party_bot.ui.reactions import handle_reaction
 
         event = await self.create()
@@ -984,15 +984,18 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         event.recruiting_message = message
         event.recruitment_template = '募集 {count}'
         user = SimpleNamespace(id=100, display_name='参加者', roles=[self.roles[20], self.roles[10]])
-        reaction = SimpleNamespace(message=message, emoji=state.RECRUITING_EMOJI, me=True)
+        reaction = SimpleNamespace(message=message, emoji=state.RECRUITING_EMOJI)
+        message.channel.fetch_message.return_value = SimpleNamespace(
+            reactions=[SimpleNamespace(emoji=reaction.emoji, me=True, count=2)],
+            remove_reaction=message.remove_reaction)
         with patch('party_bot.ui.reactions.now_jst', return_value=event.recruit_at):
             await handle_reaction(self.app, reaction, user)
             await handle_reaction(self.app, reaction, self.client.user, remove=True)
-        message.remove_reaction.assert_not_awaited()
+        message.remove_reaction.assert_awaited_once_with(reaction.emoji, self.client.user)
         self.assertEqual(event.recruiting_members, [user])
         self.assertIn('1', message_text(message.edit.call_args))
 
-    async def test_party_join_request_keeps_bot_reaction(self):
+    async def test_party_join_request_removes_bot_reaction_once(self):
         from party_bot.ui.reactions import handle_reaction
 
         event = await self.create()
@@ -1003,13 +1006,16 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         party.joinRequest = AsyncMock(return_value=True)
         event.parties = [party]
         user = SimpleNamespace(id=100, roles=[self.roles[20], self.roles[10]])
-        reaction = SimpleNamespace(message=party.message, emoji=state.RECRUITING_EMOJI, me=True)
+        reaction = SimpleNamespace(emoji=state.RECRUITING_EMOJI, me=True, count=2, message=party.message)
+        party.message.channel.fetch_message.return_value = party.message
+        party.message.reactions = [reaction]
         await handle_reaction(self.app, reaction, user)
         party.joinRequest.assert_awaited_once_with(user)
-        party.message.remove_reaction.assert_not_awaited()
+        party.message.remove_reaction.assert_awaited_once_with(reaction.emoji, self.client.user)
         party.joinRequest.return_value = False
+        reaction.me, reaction.count = False, 1
         await handle_reaction(self.app, reaction, user)
-        party.message.remove_reaction.assert_not_awaited()
+        party.message.remove_reaction.assert_awaited_once_with(reaction.emoji, self.client.user)
 
     async def test_unauthorized_participation_keeps_bot_reaction(self):
         from party_bot.ui.reactions import handle_reaction

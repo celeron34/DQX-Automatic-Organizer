@@ -168,9 +168,11 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
     async def test_reaction_join_routes_only_owning_event(self):
         await self.app.fetch()
         state = self.app.states[123]
-        channel = SimpleNamespace(id=1)
+        channel = SimpleNamespace(id=1, fetch_message=AsyncMock())
         first_message = SimpleNamespace(id=100, guild=self.guild, channel=channel)
         second_message = SimpleNamespace(id=200, guild=self.guild, channel=channel)
+        channel.fetch_message.return_value = SimpleNamespace(reactions=[SimpleNamespace(
+            emoji=state.RECRUITING_EMOJI, me=False, count=1)])
         first = EventInstance(EventDefinition(title='one', starts_at=now_jst()), parties=[], recruiting_message=first_message)
         second = EventInstance(EventDefinition(title='two', starts_at=now_jst()), parties=[], recruiting_message=second_message)
         state.events = [first, second]
