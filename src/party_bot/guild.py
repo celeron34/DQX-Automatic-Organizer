@@ -16,6 +16,8 @@ class Guild:
         self.PARTY_CH:discord.TextChannel = None # 募集チャンネル
         self.PARTY_LOG:discord.TextChannel = None # パーティログチャンネル
         self.RECRUIT_LOG_CH:discord.TextChannel = None # 募集ログチャンネル
+        self.feedback_channel_id: int | None = None
+        self.feedback_tag_id: int | None = None
         self.recruitingMessageDirectory = f"guilds/{guild}/recruitingMessage"
 
         self.selected_force_ids: set[int | None] = set()

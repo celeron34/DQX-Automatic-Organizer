@@ -9,6 +9,7 @@ from typing import Union
 import discord
 from bot_common.messages import message_box
 from .events.definition import EventDefinition
+from .events.feedback import feedback_thread_title
 from .services.defense_schedule import now_jst
 from .services.settings import force_label
 from .services.formation_templates import FormationTemplate
@@ -388,6 +389,31 @@ def register_slash_commands(client, app):
         except OSError:
             logging.exception('Could not delete formation template')
             await event_error(ctx, "テンプレートを削除できませんでした。登録内容は変更していません")
+
+    @client.slash_command(name="f-rounds", description="感想スレッドのタイトルに周回数を登録・修正")
+    async def rounds(ctx: discord.ApplicationContext,
+                     count: discord.Option(int, description="周回数", min_value=0)):
+        state = await state_for(ctx)
+        if state is None:
+            return
+        channel = ctx.channel
+        thread_id = channel.id if isinstance(channel, discord.Thread) else None
+        event = next((event for event in state.events if thread_id in event.feedback_threads), None)
+        if event is None:
+            await event_error(ctx, "このコマンドはBotが作成した感想スレッドで実行してください")
+            return
+        if count < 0:
+            await event_error(ctx, "周回数は0以上で指定してください")
+            return
+        await ctx.defer(ephemeral=True)
+        try:
+            async with event.interaction_lock:
+                await channel.edit(name=feedback_thread_title(event, event.feedback_threads[thread_id], count))
+        except discord.HTTPException:
+            logging.exception("Could not rename feedback thread %s", channel.id)
+            await event_error(ctx, "感想スレッドのタイトルを更新できませんでした")
+            return
+        await ctx.respond(f"タイトルに {count} 周を登録しました", ephemeral=True)
 
     @client.slash_command(name="f-events", description="イベントのID・開催日時・投稿先・編成・状態を一覧表示")
     @discord.default_permissions(manage_guild=True)

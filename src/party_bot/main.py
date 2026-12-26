@@ -103,6 +103,8 @@ class PartyApplication:
                 setattr(state, attr, self.client.get_channel(info["channels"][key]))
             state.RECRUIT_LOG_CH = self.client.get_channel(
                 getCompatibleConfigValue(info["channels"], "recruit-log", "recluit-log"))
+            state.feedback_channel_id = info["channels"].get("party-feedback")
+            state.feedback_tag_id = info.get("party_feedback_tag_id")
             state.recruitingMessageDirectory = getRecruitingMessageDirectory(
                 guild_id, root=str(self.data_dir / "guilds"))
             state.RECRUITING_EMOJI = self.client.get_emoji(

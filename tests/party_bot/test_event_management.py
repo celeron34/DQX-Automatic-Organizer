@@ -47,6 +47,86 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         await command.callback(ctx, title='周回', starts_at='2030-01-02 21:00', **options)
         return self.app.states[123].events[-1]
 
+    async def test_text_feedback_links_each_party_and_rounds_work_after_restart(self):
+        config = json.loads(self.config.read_text(encoding='utf-8'))
+        config[0]['channels']['party-feedback'] = 11
+        self.config.write_text(json.dumps(config), encoding='utf-8')
+        destination = self.channels[11] = Mock(spec=discord.TextChannel, id=11)
+        feedback_threads = [
+            Mock(spec=discord.Thread, id=40 + number, jump_url=f'feedback/{number}',
+                 send=AsyncMock(), edit=AsyncMock())
+            for number in (1, 2)
+        ]
+        starters = [SimpleNamespace(create_thread=AsyncMock(return_value=thread))
+                    for thread in feedback_threads]
+        destination.send = AsyncMock(side_effect=starters)
+        event = await self.create()
+        event.definition.title = '防' * 100
+        state = self.app.states[123]
+        context = self.app.party_context(state, event)
+        event.parties = [SpeedParty(1, {self.roles[10]: 1}, context=context),
+                         LightParty(2, context=context)]
+        for party in event.parties:
+            party.thread = SimpleNamespace(id=20 + party.number, parent_id=1,
+                                           jump_url=f'party/{party.number}', send=AsyncMock())
+        runtime = self.app.schedulers[123].runtime
+        event.processed_phases.update(phase for phase in EventPhase if phase is not EventPhase.FINISH)
+        await advance_event(runtime, event, event.ends_at - timedelta(seconds=1))
+        destination.send.assert_not_awaited()
+        await advance_event(runtime, event, event.ends_at)
+        await advance_event(runtime, event, event.ends_at + timedelta(minutes=1))
+
+        self.assertTrue(event.completed)
+        self.assertIsNone(event.error)
+        self.assertEqual(destination.send.await_count, 2)
+        for party, thread, starter in zip(event.parties, feedback_threads, starters):
+            title = starter.create_thread.await_args.kwargs['name']
+            self.assertLessEqual(len(title), 100)
+            self.assertTrue(title.endswith(f'パーティ{party.number}'))
+            self.assertIn(party.thread.jump_url, thread.send.await_args.args[0])
+            self.assertIn(thread.jump_url, party.thread.send.await_args.args[0])
+
+        restored, = await self.restart()
+        self.assertEqual(restored.feedback_threads, {41: 1, 42: 2})
+        command, ctx = await self.command('f-rounds')
+        ctx.author.guild_permissions = discord.Permissions.none()
+        ctx.channel = Mock(spec=discord.Thread, id=21, edit=AsyncMock())
+        await command.callback(ctx, count=7)
+        ctx.channel.edit.assert_not_awaited()
+        ctx.defer.assert_not_awaited()
+        ctx.channel = feedback_threads[1]
+        await command.callback(ctx, count=7)
+        await command.callback(ctx, count=12)
+        titles = [call.kwargs['name'] for call in ctx.channel.edit.await_args_list]
+        self.assertEqual([title.rsplit('｜', 1)[-1] for title in titles], ['7周', '12周'])
+        self.assertTrue(titles[-1].endswith('パーティ2｜12周'))
+        self.assertLessEqual(len(titles[-1]), 100)
+
+    async def test_forum_feedback_uses_configured_tag_and_links_back(self):
+        config = json.loads(self.config.read_text(encoding='utf-8'))
+        config[0]['channels']['party-feedback'] = 11
+        config[0]['party_feedback_tag_id'] = 15
+        self.config.write_text(json.dumps(config), encoding='utf-8')
+        feedback = SimpleNamespace(id=42, jump_url='feedback/1')
+        tag = SimpleNamespace(id=15)
+        destination = self.channels[11] = Mock(
+            spec=discord.ForumChannel, id=11, get_tag=Mock(return_value=tag),
+            flags=SimpleNamespace(require_tag=True), create_thread=AsyncMock(return_value=feedback))
+        event = await self.create()
+        state = self.app.states[123]
+        party = LightParty(1, context=self.app.party_context(state, event))
+        party.thread = SimpleNamespace(id=21, parent_id=1, jump_url='party/1', send=AsyncMock())
+        event.parties = [party]
+        await advance_event(self.app.schedulers[123].runtime, event, event.ends_at)
+
+        self.assertIsNone(event.error)
+        self.assertEqual(event.feedback_threads, {42: 1})
+        destination.get_tag.assert_called_once_with(15)
+        destination.create_thread.assert_awaited_once()
+        self.assertEqual(destination.create_thread.await_args.kwargs['applied_tags'], [tag])
+        self.assertIn(party.thread.jump_url, destination.create_thread.await_args.kwargs['content'])
+        self.assertIn(feedback.jump_url, party.thread.send.await_args.args[0])
+
     async def restart(self):
         self.app = PartyApplication(self.client, config=self.config, data_dir=self.directory,
                                     selections=self.directory / 'schedules.json')
