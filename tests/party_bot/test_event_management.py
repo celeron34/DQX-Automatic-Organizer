@@ -361,12 +361,28 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_custom_recruitment_uses_only_selected_channel_and_saved_template(self):
         event = await self.create(recruitment_text='専用募集 {count}人', channel=self.channels[9])
-        self.channels[9].send.return_value = self.message(55)
-        runtime = self.app.schedulers[123].runtime
-        await advance_event(runtime, event, event.starts_at - timedelta(minutes=20))
+        scheduler = self.app.schedulers[123]
+        await scheduler.discord_events._task
+        fields = self.guild.create_scheduled_event.await_args.kwargs
+        self.assertNotIn('募集投稿:', fields['description'])
+        remote = SimpleNamespace(id=1234, creator_id=self.guild.me.id, edit=AsyncMock(),
+                                 status=discord.ScheduledEventStatus.scheduled, **fields)
+        self.guild.fetch_scheduled_events.return_value = [remote]
+        message = self.channels[9].send.return_value = self.message(55)
+        message.jump_url = 'https://discord.com/channels/123/9/55'
+
+        async def add_reaction(_):
+            self.assertTrue(await scheduler.discord_events._task)
+
+        message.add_reaction.side_effect = add_reaction
+        await advance_event(scheduler.runtime, event, event.recruit_at)
         self.assertIsNone(event.error)
         self.assertIn('専用募集 0人', message_text(self.channels[9].send.call_args))
         self.channels[1].send.assert_not_awaited()
+        marker = f'募集インスタンスID: {event.event_id}'
+        description = fields['description'].replace(marker, f'募集: {message.jump_url}\n\n{marker}')
+        remote.edit.assert_awaited_once_with(description=description)
+        self.guild.create_scheduled_event.assert_awaited_once()
         self.channels[9].fetch_message.return_value = event.recruiting_message
         restored, = await self.restart()
         self.assertEqual(restored.recruiting_message.id, 55)
@@ -574,17 +590,50 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.guild.fetch_scheduled_events.return_value = [remote]
         command, ctx = await self.command('f-event-edit')
         await command.callback(ctx, event_id=event.event_id[:8], starts_at='2030-01-01 16:00',
-                               create_feedback_threads=True)
+                               recruit_before=45, create_feedback_threads=True)
         state.sync_schedule(entries, self.now)
         await self.app.schedulers[123].discord_events._task
-        remote.edit.assert_awaited_once_with(start_time=remote.start_time + timedelta(hours=2),
-                                            end_time=remote.end_time + timedelta(hours=2))
+        remote.edit.assert_awaited_once_with(
+            start_time=remote.start_time + timedelta(hours=2),
+            end_time=remote.end_time + timedelta(hours=2),
+            description=(
+                '日時\n'
+                '募集開始: 2030-01-01 15:15\n'
+                '募集終了: 2030-01-01 15:50\n'
+                '開始: 2030-01-01 16:00\n'
+                '終了: 2030-01-01 17:00\n\n'
+                '編成（1パーティあたり）\n'
+                'role10: 1人\n\n'
+                f'募集インスタンスID: {event.event_id}'
+            ))
         self.assertEqual(state.events, [event])
         self.assertEqual(event.starts_at.hour, 16)
         self.assertEqual(event.schedule_key[0].hour, 14)
         self.assertTrue(event.definition.create_feedback_threads)
         state.sync_schedule([], self.now + timedelta(hours=4))
         self.assertEqual(state.events, [event])
+
+    async def test_discord_event_description_updates_when_formation_changes(self):
+        event = await self.create()
+        sync = self.app.schedulers[123].discord_events
+        await sync._task
+        fields = self.guild.create_scheduled_event.await_args.kwargs
+        remote = SimpleNamespace(id=1234, creator_id=self.guild.me.id, edit=AsyncMock(),
+                                 status=discord.ScheduledEventStatus.scheduled, **fields)
+        self.guild.fetch_scheduled_events.return_value = [remote]
+        role = self.roles[40]
+        role.guild = self.guild
+        role.is_default.return_value = False
+        role.managed = False
+
+        command, ctx = await self.command('f-event-role')
+        await command.callback(ctx, event_id=event.event_id, role=role, count=2)
+        self.assertTrue(await sync._task)
+
+        self.assertEqual(event.definition.formation, {10: 1, 40: 2})
+        remote.edit.assert_awaited_once_with(
+            description=fields['description'].replace('role10: 1人', 'role10: 1人\nrole40: 2人'))
+        self.guild.create_scheduled_event.assert_awaited_once()
 
     async def test_discord_registration_recovers_after_lost_create_response(self):
         async def create_then_time_out(**fields):
@@ -627,13 +676,14 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         remote = SimpleNamespace(id=1234, creator_id=self.guild.me.id, edit=AsyncMock(),
                                  status=discord.ScheduledEventStatus.scheduled, **fields)
         remote.name = 'Discordで変更'
+        remote.description = f'DQX募集ID: {event.event_id}'
         self.guild.fetch_scheduled_events.return_value = [remote]
 
         command, ctx = await self.command('f-discord-event-sync')
         self.assertTrue(command.default_member_permissions.manage_guild)
         await command.callback(ctx)
         ctx.defer.assert_awaited_once_with(ephemeral=True)
-        remote.edit.assert_awaited_once_with(name=event.title)
+        remote.edit.assert_awaited_once_with(name=event.title, description=fields['description'])
         self.guild.create_scheduled_event.assert_awaited_once()
         self.assertIn('強制同期が完了', message_text(ctx.respond.call_args))
 
@@ -641,6 +691,22 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         await command.callback(ctx)
         self.assertEqual(self.guild.create_scheduled_event.await_count, 2)
         self.guild.create_scheduled_event.assert_awaited_with(**fields)
+
+    async def test_discord_sync_updates_legacy_active_event_description(self):
+        event = await self.create()
+        sync = self.app.schedulers[123].discord_events
+        await sync._task
+        fields = self.guild.create_scheduled_event.await_args.kwargs
+        remote = SimpleNamespace(id=1234, creator_id=self.guild.me.id, edit=AsyncMock(),
+                                 status=discord.ScheduledEventStatus.active, **fields)
+        remote.start_time -= timedelta(minutes=10)
+        remote.description = f'DQX募集ID: {event.event_id}'
+        self.guild.fetch_scheduled_events.return_value = [remote]
+
+        self.assertTrue(await sync.force_sync())
+
+        remote.edit.assert_awaited_once_with(description=fields['description'])
+        self.guild.create_scheduled_event.assert_awaited_once()
 
     async def test_forced_discord_sync_reports_failure_and_ignores_retry_delay(self):
         command, ctx = await self.command('f-discord-event-sync')

@@ -107,6 +107,8 @@ async def _process_phase(runtime, event, phase, now):
         event.recruiting_message = await channel.send(
             **message_box(runtime.recruit_message_replace(event.recruitment_template, event.starts_at), event=event, notify=True),
             files=items[-1].imgs if items else [])
+        if event.publish_to_discord:
+            event.checkpoint()
         await event.recruiting_message.add_reaction(event.recruitment_emoji(guild))
     elif phase is EventPhase.REMINDER:
         if event.recruiting_message is not None:

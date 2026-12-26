@@ -419,23 +419,32 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
     async def test_formation_creates_named_event_at_requested_time_and_survives_refresh(self):
         command, ctx = await self.formation_command()
         with patch('party_bot.commands.now_jst', return_value=datetime(2030, 1, 1, 12)):
-            await command.callback(ctx, title=' 防衛軍周回 ', starts_at='2030-01-02 21:00')
+            await command.callback(ctx, title=' 防衛軍周回 ', starts_at='2030-01-02 00:15')
         state = self.app.states[123]
         event, = state.events
         await self.app.schedulers[123].discord_events._task
         jst = timezone(timedelta(hours=9))
         self.guild.create_scheduled_event.assert_awaited_once_with(
-            name='防衛軍周回', start_time=datetime(2030, 1, 2, 21, tzinfo=jst),
-            end_time=datetime(2030, 1, 2, 22, tzinfo=jst), location='ドラゴンクエストX',
-            description=f'DQX募集ID: {event.event_id}')
+            name='防衛軍周回', start_time=datetime(2030, 1, 2, 0, 15, tzinfo=jst),
+            end_time=datetime(2030, 1, 2, 1, 15, tzinfo=jst), location='ドラゴンクエストX',
+            description=(
+                '日時\n'
+                '募集開始: 2030-01-01 23:45\n'
+                '募集終了: 2030-01-02 00:05\n'
+                '開始: 2030-01-02 00:15\n'
+                '終了: 2030-01-02 01:15\n\n'
+                '編成\n'
+                'role10: 1人\n\n'
+                f'募集インスタンスID: {event.event_id}'
+            ))
         self.assertEqual(event.title, '防衛軍周回')
-        self.assertEqual(event.starts_at, datetime(2030, 1, 2, 21))
+        self.assertEqual(event.starts_at, datetime(2030, 1, 2, 0, 15))
         self.assertIsNone(event.definition.force_id)
         self.assertFalse(event.scheduled)
         self.assertEqual(state.selected_force_ids, set())
         state.sync_schedule([], now=datetime(2030, 1, 1, 12))
         self.assertEqual(state.events, [event])
-        self.assertIn('2030-01-02 21:00', message_text(ctx.respond.call_args))
+        self.assertIn('2030-01-02 00:15', message_text(ctx.respond.call_args))
         self.assertTrue(ctx.respond.call_args.kwargs['ephemeral'])
 
     async def test_formation_can_start_recruiting_immediately(self):
@@ -448,7 +457,8 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         state = self.app.states[123]
         event, = state.events
         self.assertIsNone(event.definition.force_id)
-        message = SimpleNamespace(id=321, channel=SimpleNamespace(id=1), add_reaction=AsyncMock())
+        message = SimpleNamespace(id=321, channel=SimpleNamespace(id=1), add_reaction=AsyncMock(),
+                                  jump_url='https://discord.com/channels/123/1/321')
         state.PARTY_CH = SimpleNamespace(send=AsyncMock(return_value=message))
         await advance_event(self.app.schedulers[123].runtime, event, now)
         self.assertIsNone(event.error)

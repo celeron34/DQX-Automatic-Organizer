@@ -12,8 +12,51 @@ import discord
 JST = timezone(timedelta(hours=9))
 LIVE_STATUSES = (discord.ScheduledEventStatus.scheduled, discord.ScheduledEventStatus.active)
 EVENT_LIMIT = 100
+DESCRIPTION_LIMIT = 1000
 RETRY_SECONDS = 300
-RECRUITMENT_ID = re.compile(r"DQX募集ID: ([0-9a-f]{32})")
+RECRUITMENT_ID = re.compile(r"^(?:DQX募集ID|募集インスタンスID): ([0-9a-f]{32})$", re.MULTILINE)
+
+
+def _formation_description(event, state, limit):
+    heading = "編成"
+    try:
+        roles = event.roles(state)
+    except ValueError:
+        return f"{heading}\n設定したロールが見つかりません"
+
+    lines = [heading]
+    remaining = limit - len(heading) - len("\n…")
+    for info in roles.values():
+        if info.count <= 0:
+            continue
+        name = " ".join(info.name.splitlines())
+        line = f"{name}: {info.count}人"
+        remaining -= 1 + len(line.encode("utf-16-le")) // 2
+        if remaining < 0:
+            lines.append("…")
+            break
+        lines.append(line)
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def _event_description(event, state):
+    sections = [
+        "日時\n"
+        f"募集開始: {event.recruit_at:%Y-%m-%d %H:%M}\n"
+        f"募集終了: {event.formation_at:%Y-%m-%d %H:%M}\n"
+        f"開始: {event.starts_at:%Y-%m-%d %H:%M}\n"
+        f"終了: {event.ends_at:%Y-%m-%d %H:%M}",
+    ]
+    if event.recruiting_message is not None:
+        sections.append(f"募集: {event.recruiting_message.jump_url}")
+    sections.append(f"募集インスタンスID: {event.event_id}")
+
+    description = "\n\n".join(sections)
+    formation_limit = DESCRIPTION_LIMIT - len(description.encode("utf-16-le")) // 2 - len("\n\n")
+    formation = _formation_description(event, state, formation_limit)
+    if formation:
+        sections.insert(1, formation)
+    return "\n\n".join(sections)
 
 
 class DiscordEventSync:
@@ -31,6 +74,7 @@ class DiscordEventSync:
                 "name": event.title,
                 "start_time": event.starts_at.replace(tzinfo=JST),
                 "end_time": event.ends_at.replace(tzinfo=JST),
+                "description": _event_description(event, self.state),
             }
             for event in events
             if event.publish_to_discord and not event.completed
@@ -93,7 +137,7 @@ class DiscordEventSync:
         synced = True
         for remote in sorted(remote_events, key=lambda event: event.id):
             # The description survives a lost create response or a restart before the next sync.
-            match = RECRUITMENT_ID.fullmatch(remote.description or "")
+            match = RECRUITMENT_ID.search(remote.description or "")
             if match is None or remote.creator_id != guild.me.id:
                 continue
             event_id = match[1]
@@ -118,15 +162,17 @@ class DiscordEventSync:
             remote = linked.get(event_id)
             try:
                 if remote is not None:
-                    changes = {field: value for field, value in fields.items() if getattr(remote, field) != value}
-                    if changes and remote.status == discord.ScheduledEventStatus.scheduled:
+                    editable = fields if remote.status == discord.ScheduledEventStatus.scheduled else {
+                        "description": fields["description"],
+                    }
+                    changes = {field: value for field, value in editable.items() if getattr(remote, field) != value}
+                    if changes:
                         await remote.edit(**changes)
                 elif fields["start_time"] > datetime.now(JST):
                     if available_slots <= 0:
                         synced = False
                         continue
-                    await guild.create_scheduled_event(
-                        **fields, location="ドラゴンクエストX", description=f"DQX募集ID: {event_id}")
+                    await guild.create_scheduled_event(**fields, location="ドラゴンクエストX")
                     available_slots -= 1
             except discord.Forbidden:
                 raise
