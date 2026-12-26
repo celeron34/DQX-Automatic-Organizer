@@ -801,6 +801,19 @@ def register_slash_commands(client, app):
             logging.exception('Could not save event cancellation')
             await event_error(ctx, "取消を保存できなかったため、イベントは停止していません。保存先を確認してください")
 
+    @client.slash_command(name="f-discord-event-sync", description="Discordのイベント一覧を再取得して募集予定と照合")
+    @discord.default_permissions(manage_guild=True)
+    async def discord_event_sync(ctx: discord.ApplicationContext):
+        state = await state_for(ctx)
+        if state is None:
+            return
+        await ctx.defer(ephemeral=True)
+        synced = await app.schedulers[state.GUILD.id].discord_events.force_sync()
+        if synced:
+            await ctx.respond("Discordイベントの強制同期が完了しました。", ephemeral=True)
+        else:
+            await event_error(ctx, "Discordイベントの同期を完了できませんでした。未反映分は定期処理で再試行します。")
+
     @client.slash_command(name="f-timetable", description="時刻表を再取得し、募集開始前の自動募集インスタンスに最新設定を反映")
     @discord.default_permissions(manage_guild=True)
     async def timetable(ctx: discord.ApplicationContext):

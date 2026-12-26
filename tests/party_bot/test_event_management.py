@@ -1,4 +1,5 @@
 from tests import message_text
+import asyncio
 import json
 import unittest
 from datetime import datetime, timedelta
@@ -597,6 +598,68 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         with patch('party_bot.services.discord_events.monotonic', return_value=sync._retry_at + 1):
             sync.request_sync()
             await sync._task
+        self.guild.create_scheduled_event.assert_awaited_once()
+
+    async def test_forced_discord_sync_repairs_edited_and_deleted_events(self):
+        event = await self.create()
+        await self.app.schedulers[123].discord_events._task
+        fields = self.guild.create_scheduled_event.await_args.kwargs
+        remote = SimpleNamespace(id=1234, creator_id=self.guild.me.id, edit=AsyncMock(),
+                                 status=discord.ScheduledEventStatus.scheduled, **fields)
+        remote.name = 'Discordで変更'
+        self.guild.fetch_scheduled_events.return_value = [remote]
+
+        command, ctx = await self.command('f-discord-event-sync')
+        self.assertTrue(command.default_member_permissions.manage_guild)
+        await command.callback(ctx)
+        ctx.defer.assert_awaited_once_with(ephemeral=True)
+        remote.edit.assert_awaited_once_with(name=event.title)
+        self.guild.create_scheduled_event.assert_awaited_once()
+        self.assertIn('強制同期が完了', message_text(ctx.respond.call_args))
+
+        self.guild.fetch_scheduled_events.return_value = []
+        await command.callback(ctx)
+        self.assertEqual(self.guild.create_scheduled_event.await_count, 2)
+        self.guild.create_scheduled_event.assert_awaited_with(**fields)
+
+    async def test_forced_discord_sync_reports_failure_and_ignores_retry_delay(self):
+        command, ctx = await self.command('f-discord-event-sync')
+        self.guild.fetch_scheduled_events.side_effect = [TimeoutError(), []]
+        with patch('party_bot.services.discord_events.monotonic', return_value=10):
+            with self.assertLogs(level='ERROR'):
+                await command.callback(ctx)
+            self.assertIn('同期を完了できませんでした', message_text(ctx.respond.call_args))
+            await command.callback(ctx)
+        self.assertIn('強制同期が完了', message_text(ctx.respond.call_args))
+        self.assertEqual(self.guild.fetch_scheduled_events.await_count, 2)
+
+    async def test_forced_discord_sync_waits_for_background_sync(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+        remote_events = []
+
+        async def fetch_events(**_):
+            started.set()
+            await release.wait()
+            return list(remote_events)
+
+        async def create_event(**fields):
+            remote_events.append(SimpleNamespace(id=1234, creator_id=self.guild.me.id,
+                status=discord.ScheduledEventStatus.scheduled, **fields))
+
+        self.guild.fetch_scheduled_events.side_effect = fetch_events
+        self.guild.create_scheduled_event.side_effect = create_event
+        await self.create()
+        await asyncio.wait_for(started.wait(), timeout=2)
+        command, ctx = await self.command('f-discord-event-sync')
+        forced = asyncio.create_task(command.callback(ctx))
+        try:
+            await asyncio.sleep(0)
+            self.guild.fetch_scheduled_events.assert_awaited_once()
+        finally:
+            release.set()
+            await forced
+        self.assertEqual(self.guild.fetch_scheduled_events.await_count, 2)
         self.guild.create_scheduled_event.assert_awaited_once()
 
     async def test_store_write_failure_preserves_file_and_rejects_creation(self):

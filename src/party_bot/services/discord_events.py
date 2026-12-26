@@ -36,12 +36,13 @@ class DiscordEventSync:
             if event.publish_to_discord and not event.completed
         }
 
-    def request_sync(self):
+    def request_sync(self, *, force=False):
         if self._task is not None and not self._task.done():
             return
         now = datetime.now(JST)
         desired = {event_id: fields for event_id, fields in self._saved.items() if fields["end_time"] > now}
-        if desired == self._applied or (desired == self._last_attempt and monotonic() < self._retry_at):
+        if not force and (desired == self._applied
+                          or (desired == self._last_attempt and monotonic() < self._retry_at)):
             return
         try:
             loop = asyncio.get_running_loop()
@@ -49,6 +50,13 @@ class DiscordEventSync:
             return  # A later scheduler tick can publish events saved outside the loop.
         self._last_attempt = desired
         self._task = loop.create_task(self._sync(desired))
+        return self._task
+
+    async def force_sync(self):
+        """Wait for the current sync, then reconcile against a fresh Discord listing."""
+        while self._task is not None and not self._task.done():
+            await asyncio.shield(self._task)
+        return await asyncio.shield(self.request_sync(force=True))
 
     async def close(self):
         if self._task is not None and not self._task.done():
@@ -61,8 +69,10 @@ class DiscordEventSync:
     async def _sync(self, desired):
         guild = self.state.GUILD
         self._applied = None
+        synced = False
         try:
-            if await self._reconcile(guild, desired):
+            synced = await self._reconcile(guild, desired)
+            if synced:
                 self._applied = desired
         except Exception:
             logging.exception("Could not sync Discord scheduled events for guild %s", guild.id)
@@ -71,6 +81,7 @@ class DiscordEventSync:
         # A save may have changed the desired schedule during an HTTP request.
         self._task = None
         self.request_sync()
+        return synced
 
     async def _reconcile(self, guild, desired):
         remote_events = [
