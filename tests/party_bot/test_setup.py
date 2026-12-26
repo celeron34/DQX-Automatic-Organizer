@@ -201,13 +201,15 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(manual.definition.create_feedback_threads)
         self.app.formation_templates.save(123, FormationTemplate('周回用', {10: 2}, 6))
         command, ctx = await self.command('f-auto-schedule')
-        await command.callback(ctx, force_ids='2,3', refresh_hours=2, template='周回用',
+        refresh_option = next(option for option in command.options if option.name == 'refresh_hours')
+        self.assertEqual(refresh_option.max_value, 96)
+        await command.callback(ctx, force_ids='2,3', refresh_hours=96, template='周回用',
                                recruit_before=90, formation_before=20, remind_before=30, end_after=120,
                                create_feedback_threads=True)
         await self.restart()
         state = self.app.states[123]
         self.assertEqual(state.selected_force_ids, {2, 3})
-        self.assertEqual(self.app.schedulers[123].refresh_interval, timedelta(hours=2))
+        self.assertEqual(self.app.schedulers[123].refresh_interval, timedelta(hours=96))
         state.sync_schedule([DefenseScheduleEntry(self.now + timedelta(hours=2), 2, False),
                              DefenseScheduleEntry(self.now + timedelta(hours=3), 4, False)], self.now)
         event, = (item for item in state.events if item.scheduled)
@@ -331,13 +333,17 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         action = self.interaction()
         await self.button(view, '兵団・取得間隔', action)
         modal = action.response.send_modal.call_args.args[0]
-        modal.children[0].value, modal.children[1].value = '2,0', '3'
+        self.assertEqual(modal.children[1].label, '取得間隔（1〜96時間）')
+        modal.children[0].value, modal.children[1].value = '2,0', '97'
+        await modal.callback(action)
+        self.assertIn('取得間隔は1〜96時間', action.response.send_message.call_args.args[0])
+        modal.children[1].value = '96'
         await modal.callback(action)
         self.assertEqual(self.app.states[123].selected_force_ids, set())
         await self.button(view, 'この内容で保存', action)
         await self.restart()
         self.assertEqual(self.app.states[123].selected_force_ids, {2, None})
-        self.assertEqual(self.app.schedulers[123].refresh_interval, timedelta(hours=3))
+        self.assertEqual(self.app.schedulers[123].refresh_interval, timedelta(hours=96))
 
     async def test_auto_invalid_settings_and_failed_save_leave_existing_settings(self):
         command, ctx = await self.command('f-auto-schedule')

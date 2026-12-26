@@ -10,6 +10,7 @@ import discord
 from bot_common.messages import message_box
 from .events.definition import EventDefinition
 from .events.feedback import feedback_thread_title, validate_feedback_destination
+from .services.auto_schedule import MAX_REFRESH_HOURS
 from .services.defense_schedule import now_jst
 from .services.settings import PARTY_CHANNEL_SETTINGS, ChannelSetting, force_label
 from .services.formation_templates import FormationTemplate
@@ -131,7 +132,9 @@ def register_slash_commands(client, app):
     async def auto_schedule(
         ctx: discord.ApplicationContext, enabled: bool = None,
         force_ids: discord.Option(str, description="兵団IDをカンマ区切り（0は全兵団、空欄で対象なし）") = None,
-        refresh_hours: discord.Option(int, description="取得間隔（時間）", min_value=1, max_value=24) = None,
+        refresh_hours: discord.Option(
+            int, description="取得間隔（時間）", min_value=1, max_value=MAX_REFRESH_HOURS
+        ) = None,
         template: discord.Option(str, description="編成テンプレート（-でBot設定に戻す）", autocomplete=template_choices) = None,
         formation_before: discord.Option(int, description="開始何分前に編成するか（既定10、0で開始時）", min_value=0, max_value=525600) = None,
         recruit_before: discord.Option(int, min_value=1, max_value=525600) = None,

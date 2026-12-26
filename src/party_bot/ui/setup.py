@@ -4,6 +4,7 @@ from datetime import datetime
 import logging
 import discord
 from bot_common.messages import DEFAULT_COLOR, message_box
+from ..services.auto_schedule import MAX_REFRESH_HOURS
 
 
 class SetupModal(discord.ui.Modal):
@@ -240,7 +241,7 @@ class AutoSetupView(SetupView):
             self.settings = updated
         await interaction.response.send_modal(SetupModal(self, '自動募集の対象', [
             ('兵団ID（カンマ区切り、空欄で対象なし）', ','.join(map(str,self.settings.force_ids)), False, False),
-            ('取得間隔（1〜24時間）', self.settings.refresh_hours, True, False)], apply))
+            (f'取得間隔（1〜{MAX_REFRESH_HOURS}時間）', self.settings.refresh_hours, True, False)], apply))
 
     @discord.ui.button(label='進行・編成設定', style=discord.ButtonStyle.gray, row=0)
     async def timing(self, button, interaction):

@@ -6,6 +6,9 @@ from pathlib import Path
 from ..events.definition import DEFAULT_CREATE_FEEDBACK_THREADS
 
 
+MAX_REFRESH_HOURS = 96
+
+
 @dataclass
 class AutoScheduleSettings:
     enabled: bool = True
@@ -24,8 +27,8 @@ class AutoScheduleSettings:
             raise ValueError("有効・無効を指定してください")
         if not isinstance(self.force_ids, list) or any(type(v) is not int or v < 0 for v in self.force_ids):
             raise ValueError("兵団IDは0以上の整数を指定してください")
-        if type(self.refresh_hours) is not int or not 1 <= self.refresh_hours <= 24:
-            raise ValueError("取得間隔は1〜24時間で指定してください")
+        if type(self.refresh_hours) is not int or not 1 <= self.refresh_hours <= MAX_REFRESH_HOURS:
+            raise ValueError(f"取得間隔は1〜{MAX_REFRESH_HOURS}時間で指定してください")
         if type(self.formation_before) is not int or not 0 <= self.formation_before <= 525600:
             raise ValueError("編成は開始0〜525600分前で指定してください")
         if type(self.recruit_before) is not int or not 1 <= self.recruit_before <= 525600:
