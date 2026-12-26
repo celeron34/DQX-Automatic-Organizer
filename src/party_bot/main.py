@@ -23,7 +23,8 @@ from .parties.factory import PartyFactory
 from .parties.models import PartyContext, RoleInfo, Participant, Guest, LightParty, SpeedParty
 from .scheduler import EventScheduler
 from .services.defense_schedule import getTable, now_jst
-from .services.settings import (PARTY_CHANNEL_SETTINGS, ChannelSetting, ChannelSettingsStore,
+from .services.settings import (PARTY_CHANNEL_SETTINGS, RECRUITMENT_EMOJIS, RECRUITMENT_ROLES,
+                                ChannelSetting, ChannelSettingsStore, RecruitmentSettingsStore,
                                 load_selections, save_selections)
 from .services.event_store import EventStore, decode, restore_runtime
 from .services.formation_templates import FormationTemplateStore
@@ -48,6 +49,7 @@ class PartyApplication:
         self.auto_schedule_store = AutoScheduleStore(self.data_dir / "auto_schedules.json")
         self.force_names = ForceNameStore(self.data_dir / "force_names.json")
         self.channel_settings_store = ChannelSettingsStore(self.data_dir / "channel_settings.json")
+        self.recruitment_settings_store = RecruitmentSettingsStore(self.data_dir / "recruitment_settings.json")
         self._restored_guilds = set()
         self._commit_reported = False
         self.browser_path = browser_path
@@ -115,21 +117,27 @@ class PartyApplication:
                 state.set_channel(target, setting, channel)
             state.recruitingMessageDirectory = getRecruitingMessageDirectory(
                 guild_id, root=str(self.data_dir / "guilds"))
-            state.RECRUITING_EMOJI = self.client.get_emoji(
-                getCompatibleConfigValue(info["emojis"], "recruiting", "recluting"))
-            state.FULLPARTY_EMOJI = self.client.get_emoji(info["emojis"]["fullparty"])
-            state.LIGHTPARTY_EMOJI = self.client.get_emoji(
-                getCompatibleConfigValue(info["emojis"], "lightparty", "liteparty"))
+            saved_recruitment = self.recruitment_settings_store.get(guild_id)
+            roles = info.get("roles", {})
+            emojis = info.get("emojis", {})
+            role_defaults = {**roles, "lightParty": roles.get("lightParty", roles.get("liteParty"))}
+            emoji_defaults = {
+                **emojis,
+                "recruiting": emojis.get("recruiting", emojis.get("recluting")),
+                "lightparty": emojis.get("lightparty", emojis.get("liteparty")),
+            }
+            for target in RECRUITMENT_ROLES:
+                value_id = saved_recruitment.get(target, role_defaults.get(target))
+                state.set_recruitment_setting(target, value_id, state.GUILD.get_role(value_id) if value_id else None)
+            for target in RECRUITMENT_EMOJIS:
+                value_id = saved_recruitment.get(target, emoji_defaults.get(target))
+                state.set_recruitment_setting(target, value_id, self.client.get_emoji(value_id) if value_id else None)
+            state.MASTER_ROLE = state.GUILD.get_role(roles.get("master"))
             state.ROLES = {state.GUILD.get_role(item["role"]):
                            RoleInfo(self.client.get_emoji(item["emoji"]), name, item["count"])
                            for name, item in info["raidRoles"].items()}
             if None in state.ROLES:
                 raise ValueError(f"サーバー {guild_id} の編成ロールが見つかりません")
-            for attr, key in (("MEMBER_ROLE", "member"), ("PRIORITY_ROLE", "priority"),
-                              ("STATIC_PRIORITY_ROLE", "staticPriority"), ("MASTER_ROLE", "master")):
-                setattr(state, attr, state.GUILD.get_role(info["roles"].get(key)))
-            state.LIGHT_PARTY_ROLE = state.GUILD.get_role(
-                info["roles"].get("lightParty", info["roles"].get("liteParty")))
             if guild_id not in self.schedulers:
                 factory = self.factories[guild_id] = PartyFactory(
                     state, lambda event, s=state: self.party_context(s, event),

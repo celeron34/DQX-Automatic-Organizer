@@ -71,6 +71,11 @@ python -m pip install -e .
 ライトパーティの絵文字は `emojis.lightparty`、ロールは `roles.lightParty` で設定します。旧キーの `liteparty`・`liteParty` も読み込めますが、新旧両方がある場合は `light` 表記を優先します。
 旧キー `recluit-log`、`recluting` も読み込めます。両方ある場合は新キーを優先します。
 
+管理者は `/f-recruit-settings` で、参加・参加優先・固定優先・ライトパーティのロールと、
+参加リアクション・フルパーティ・ライトパーティの絵文字を確認・変更できます。
+Discordで変更した項目は `--data-dir` 内の `recruitment_settings.json` に保存され、再起動後も `IDs.json` より優先されます。
+参加リアクション絵文字の変更は次に開始する募集から反映されます。
+
 管理者は `/f-channels` で募集・募集ログ・パーティログ・開発・感想の投稿先を設定できます。
 Discordで保存した設定は `--data-dir` 内の `channel_settings.json` に記録され、再起動後も `IDs.json` より優先されます。以前のコマンドで `feedback_settings.json` に保存した感想投稿先も引き継ぎます。
 Discordで設定していない項目には `IDs.json` の値を使います。タグ必須の感想フォーラムを `IDs.json` で設定する場合は `party_feedback_tag_id` も指定してください。
@@ -140,6 +145,7 @@ python -m party_bot "C:/path/to/chrome.exe" "C:/path/to/chromedriver.exe"
 - `/f-formation`：引数なしで対話画面を開き、基本設定・募集文・定員を入力。投稿先・テンプレート・編成ロールを選び、ロールごとの人数を設定して「この内容で保存」を押すまでイベントは生成しない。
 - `/f-events`：イベントID・開催日時・終了日時・投稿先・編成・状態・報告スレッドの作成設定を一覧表示。`page` でページ指定、`include_finished:true` で終了・取消済みも表示。
 - `/f-channels`：サーバー共通の投稿先を一覧表示します。管理者専用です。`target:感想 channel:#周回感想` のように用途とチャンネルを指定すると更新します。募集はテキストまたはカテゴリー、感想は募集先と別のテキストまたはフォーラムを指定します。感想のフォーラムでタグが必須の場合は `tag` の候補から選びます。
+- `/f-recruit-settings`：募集ロールと絵文字の一覧を表示します。管理者専用です。`target:参加ロール role:@参加者` のように用途とロールを指定すると更新します。絵文字の項目では `emoji` の候補からサーバーのカスタム絵文字を選びます。
 - `/f-rounds count:12`：Botが作成した感想スレッドで実行すると、タイトルの末尾に「12周」を表示します。閲覧できるメンバーは登録・修正でき、再実行すると前の周回数を上書きします。
 - `/f-event-edit event_id:1234abcd title:新しい名前`：募集開始前のイベントの指定した項目だけを編集・保存。
 - `/f-event-edit event_id:1234abcd`：変更項目を省略すると同じ対話画面で編集。保存時に再度、募集開始前であることを確認。

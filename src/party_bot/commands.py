@@ -12,7 +12,8 @@ from .events.definition import EventDefinition
 from .events.feedback import feedback_thread_title, validate_feedback_destination
 from .services.auto_schedule import MAX_REFRESH_HOURS
 from .services.defense_schedule import now_jst
-from .services.settings import PARTY_CHANNEL_SETTINGS, ChannelSetting, force_label
+from .services.settings import (PARTY_CHANNEL_SETTINGS, RECRUITMENT_EMOJIS, RECRUITMENT_ROLES,
+                                RECRUITMENT_SETTINGS, ChannelSetting, force_label)
 from .services.formation_templates import FormationTemplate
 from .ui.setup import EventSetupView, AutoSetupView
 from .ui.views import RebootView
@@ -32,6 +33,15 @@ def register_slash_commands(client, app):
         query = (ctx.value or "").casefold()
         return [discord.OptionChoice(name=tag.name, value=str(tag.id))
                 for tag in channel.available_tags if query in tag.name.casefold()]
+
+    async def recruitment_emoji_choices(ctx):
+        guild = ctx.interaction.guild
+        if (guild is None or ctx.options.get("target") not in RECRUITMENT_EMOJIS
+                or not ctx.interaction.user.guild_permissions.administrator):
+            return []
+        query = (ctx.value or "").strip(":").casefold()
+        return [discord.OptionChoice(name=emoji.name, value=str(emoji.id))
+                for emoji in guild.emojis if query in emoji.name.casefold() and emoji.is_usable()][:25]
 
     async def template_choices(ctx):
         guild = ctx.interaction.guild
@@ -487,6 +497,73 @@ def register_slash_commands(client, app):
                 tag_name = markdownEsc(forum_tag.name) if forum_tag is not None else str(setting.tag_id)
                 line += f"（タグ「{tag_name}」）"
             lines.append(line)
+        await ctx.respond("\n".join(lines), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @client.slash_command(name="f-recruit-settings", description="募集ロールと絵文字を確認・設定")
+    @discord.default_permissions(administrator=True)
+    async def recruit_settings(
+        ctx: discord.ApplicationContext,
+        target: discord.Option(str, description="確認・変更する設定",
+                               choices=[discord.OptionChoice(name=label, value=key)
+                                        for key, (label, _) in RECRUITMENT_SETTINGS.items()]) = None,
+        role: discord.Option(discord.Role, description="設定するロール") = None,
+        emoji: discord.Option(str, description="サーバーのカスタム絵文字を候補から選択", max_length=100,
+                              autocomplete=recruitment_emoji_choices) = None,
+    ):
+        state = await state_for(ctx)
+        if state is None:
+            return
+        if not ctx.author.guild_permissions.administrator:
+            await event_error(ctx, "募集設定には管理者権限が必要です")
+            return
+        if target is not None and target not in RECRUITMENT_SETTINGS:
+            await event_error(ctx, "確認・変更する項目を候補から選択してください")
+            return
+
+        changing = role is not None or emoji is not None
+        if changing:
+            try:
+                if target in RECRUITMENT_ROLES and role is not None and emoji is None:
+                    value = state.GUILD.get_role(role.id) if role.guild.id == state.GUILD.id else None
+                    if value is None:
+                        raise ValueError("同じサーバーのロールを選択してください")
+                elif target in RECRUITMENT_EMOJIS and emoji is not None and role is None:
+                    query = emoji.strip()
+                    if query.isascii() and query.isdecimal():
+                        emoji_id = int(query)
+                    else:
+                        emoji_id = discord.PartialEmoji.from_str(query).id
+                    if emoji_id is not None:
+                        value = discord.utils.get(state.GUILD.emojis, id=emoji_id)
+                    else:
+                        value = discord.utils.get(state.GUILD.emojis, name=query.strip(":"))
+                    if value is None or not value.is_usable():
+                        raise ValueError("Botが利用できる同じサーバーのカスタム絵文字を選択してください")
+                else:
+                    raise ValueError("変更する項目と、その項目に対応するロールまたは絵文字を指定してください")
+            except ValueError as error:
+                await event_error(ctx, error)
+                return
+            try:
+                app.recruitment_settings_store.save(state.GUILD.id, target, value.id)
+            except (OSError, ValueError):
+                logging.exception("Could not save recruitment settings")
+                await event_error(ctx, "募集設定を保存できませんでした")
+                return
+            state.set_recruitment_setting(target, value.id, value)
+
+        lines = ["募集設定を更新しました"] if changing else []
+        for key in (target,) if target is not None else RECRUITMENT_SETTINGS:
+            label, attribute = RECRUITMENT_SETTINGS[key]
+            value = getattr(state, attribute)
+            value_id = state.recruitment_settings[key]
+            if value is None:
+                display = f"ID {value_id}（利用不可）" if value_id else "未設定"
+            elif key in RECRUITMENT_ROLES:
+                display = f"<@&{value_id}>"
+            else:
+                display = str(value)
+            lines.append(f"{label}　{display}")
         await ctx.respond("\n".join(lines), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @client.slash_command(name="f-rounds", description="感想スレッドのタイトルに周回数を登録・修正")

@@ -135,6 +135,7 @@ class EventInstance:
     created_channel: Any = None
     schedule_starts_at: datetime | None = None
     schedule_override: bool = False
+    recruiting_emoji: Any = None
     publish_to_discord: bool = False
     feedback_threads: dict[int, int] = field(default_factory=dict)  # Thread ID to party number
     checkpoint: Any = field(default=lambda: None, repr=False, compare=False)
@@ -200,6 +201,9 @@ class EventInstance:
             original = guild.ROLES.get(role)
             roles[role] = RoleInfo(original.emoji if original else "", role.name, count)
         return roles
+
+    def recruitment_emoji(self, guild):
+        return self.recruiting_emoji if self.recruiting_emoji is not None else guild.RECRUITING_EMOJI
 
     def due_phases(self, now):
         if now >= self.ends_at:

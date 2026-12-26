@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+import discord
+
 from . import test_event_management
 from party_bot.events.definition import EventPhase
 from party_bot.events.party_event import advance_event
@@ -50,6 +52,49 @@ class RegressionTests(unittest.IsolatedAsyncioTestCase):
             await self.app.on_raw_reaction_remove(payload)
         self.assertEqual(restored.recruiting_members, [])
         message.remove_reaction.assert_not_awaited()
+
+    async def test_changing_recruitment_emoji_keeps_live_reactions_after_restart(self):
+        original_emoji = discord.Emoji(guild=self.guild, state=None, data={'id': '1', 'name': 'join_old'})
+        new_emoji = discord.Emoji(guild=self.guild, state=None,
+                                  data={'id': '123456789012345678', 'name': 'join_new', 'animated': True})
+        self.guild.emojis = [original_emoji, new_emoji]
+        self.client.get_emoji = {item.id: item for item in self.guild.emojis}.get
+        event = await self.create()
+        message = self.message(55, 1)
+        message.guild = self.guild
+        self.channels[1].send.return_value = message
+        await advance_event(self.app.schedulers[123].runtime, event, event.recruit_at)
+        message.add_reaction.assert_awaited_once_with(original_emoji)
+
+        command, ctx = await self.command('f-recruit-settings')
+        ctx.author.guild_permissions = discord.Permissions(administrator=True)
+        emoji_field = next(option for option in command.options if option.name == 'emoji')
+        choices = await emoji_field.autocomplete(SimpleNamespace(
+            interaction=SimpleNamespace(guild=self.guild, user=ctx.author),
+            options={'target': 'recruiting'}, value='new'))
+        self.assertEqual([(choice.name, choice.value) for choice in choices], [('join_new', str(new_emoji.id))])
+        await command.callback(ctx, target='recruiting', emoji=str(new_emoji))
+        self.assertEqual(self.app.states[123].RECRUITING_EMOJI, new_emoji)
+        self.assertIn(str(new_emoji), ctx.respond.await_args.args[0])
+
+        self.channels[1].fetch_message.return_value = message
+        restored, = await self.restart()
+        state = self.app.states[123]
+        self.assertEqual(state.RECRUITING_EMOJI, new_emoji)
+        payload = SimpleNamespace(guild_id=123, channel_id=1, message_id=55, user_id=self.member.id,
+                                  member=self.member, emoji=discord.PartialEmoji(name=original_emoji.name,
+                                                                               id=original_emoji.id))
+        with patch('party_bot.ui.reactions.now_jst', return_value=restored.recruit_at):
+            await self.app.on_raw_reaction_add(replace_payload(payload, emoji=new_emoji))
+            self.assertEqual(restored.recruiting_members, [])
+            await self.app.on_raw_reaction_add(payload)
+            self.assertEqual(restored.recruiting_members, [self.member])
+
+        fresh = await self.create()
+        fresh_message = self.message(56, 1)
+        self.channels[1].send.return_value = fresh_message
+        await advance_event(self.app.schedulers[123].runtime, fresh, fresh.recruit_at)
+        fresh_message.add_reaction.assert_awaited_once_with(new_emoji)
 
     async def test_top_recruitment_keeps_bot_reaction_after_formation(self):
         event = await self.create()

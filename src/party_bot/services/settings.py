@@ -12,6 +12,19 @@ PARTY_CHANNEL_SETTINGS = {
     "party-feedback": ("感想", None),
 }
 
+RECRUITMENT_ROLES = {
+    "member": ("参加ロール", "MEMBER_ROLE"),
+    "priority": ("参加優先ロール", "PRIORITY_ROLE"),
+    "staticPriority": ("固定優先ロール", "STATIC_PRIORITY_ROLE"),
+    "lightParty": ("ライトパーティロール", "LIGHT_PARTY_ROLE"),
+}
+RECRUITMENT_EMOJIS = {
+    "recruiting": ("参加リアクション絵文字", "RECRUITING_EMOJI"),
+    "fullparty": ("フルパーティ絵文字", "FULLPARTY_EMOJI"),
+    "lightparty": ("ライトパーティ絵文字", "LIGHTPARTY_EMOJI"),
+}
+RECRUITMENT_SETTINGS = {**RECRUITMENT_ROLES, **RECRUITMENT_EMOJIS}
+
 
 def load_selections(path):
     path = Path(path)
@@ -63,6 +76,22 @@ class ChannelSettingsStore:
     def save(self, guild_id, target, setting):
         records = self.load()
         records.setdefault(str(guild_id), {})[target] = asdict(setting)
+        _write_settings(self.path, records)
+
+
+class RecruitmentSettingsStore:
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def load(self):
+        return json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
+
+    def get(self, guild_id):
+        return self.load().get(str(guild_id), {})
+
+    def save(self, guild_id, target, value_id):
+        records = self.load()
+        records.setdefault(str(guild_id), {})[target] = value_id
         _write_settings(self.path, records)
 
 

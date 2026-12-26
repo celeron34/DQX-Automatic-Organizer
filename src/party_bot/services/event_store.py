@@ -3,6 +3,8 @@ from datetime import datetime, timedelta
 import json
 from pathlib import Path
 
+import discord
+
 from ..events.definition import DEFAULT_CREATE_FEEDBACK_THREADS, EventDefinition, EventInstance, EventPhase, random_event_color
 from ..parties.models import Guest, Participant, LightParty, SpeedParty
 
@@ -19,6 +21,9 @@ def snapshot(event):
         data.update(error=event.error, failed_phase=event.failed_phase.value, color=event.color)
         return data
     definition = event.definition
+    emoji = event.recruiting_emoji
+    if isinstance(emoji, (discord.Emoji, discord.PartialEmoji)):
+        emoji = {"id": emoji.id, "name": emoji.name, "animated": emoji.animated}
     def player(member):
         if member is None:
             return None
@@ -57,6 +62,7 @@ def snapshot(event):
             "phase_in_progress": event.phase_in_progress.value if event.phase_in_progress else None,
             "failed_phase": event.failed_phase.value if event.failed_phase else None, "error": event.error,
             "recruiting_message": message_ref(event.recruiting_message),
+            "recruiting_emoji": emoji,
             "formation_message": message_ref(event.formation_message),
             "recruitment_template": event.recruitment_template,
             "feedback_threads": {str(thread_id): number for thread_id, number in event.feedback_threads.items()},
@@ -65,6 +71,9 @@ def snapshot(event):
 
 def decode(data):
     starts_at = datetime.fromisoformat(data["starts_at"])
+    emoji = data.get("recruiting_emoji")
+    if isinstance(emoji, dict):
+        emoji = discord.PartialEmoji.from_dict(emoji)
     end_after = data.get("end_after", 60)
     if "end_after" not in data and data.get("ends_at"):
         end_after = int((datetime.fromisoformat(data["ends_at"]) - starts_at).total_seconds() / 60)
@@ -83,6 +92,7 @@ def decode(data):
         publish_to_discord=data.get("publish_to_discord", False),
         schedule_starts_at=datetime.fromisoformat(data["schedule_starts_at"]) if data.get("schedule_starts_at") else None,
         cancelled=data.get("cancelled", False), error=data.get("error"),
+        recruiting_emoji=emoji,
         recruitment_template=data.get("recruitment_template", ""),
         feedback_threads={int(thread_id): number for thread_id, number in data.get("feedback_threads", {}).items()},
         processed_phases={EventPhase(p) for p in data.get("processed_phases", [])})
@@ -140,6 +150,9 @@ async def restore_runtime(app, state, event, data):
     if data.get("created_channel_id"):
         event.created_channel = await channel(data["created_channel_id"])
     event.recruiting_message = await message(data.get("recruiting_message"))
+    if event.recruiting_message is not None and event.recruiting_emoji is None:
+        event.recruiting_emoji = next((reaction.emoji for reaction in event.recruiting_message.reactions if reaction.me),
+                                     state.RECRUITING_EMOJI)
     event.formation_message = await message(data.get("formation_message"))
     event.recruiting_members = [await member(uid) for uid in data.get("recruiting_members", [])]
     if data.get("parties") is not None:

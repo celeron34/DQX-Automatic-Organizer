@@ -85,6 +85,7 @@ async def _process_phase(runtime, event, phase, now):
     guild = runtime.get_guild()
     channel = event.channel(guild) if phase in (EventPhase.RECRUITING, EventPhase.REMINDER) else None
     if phase is EventPhase.RECRUITING:
+        event.recruiting_emoji = guild.RECRUITING_EMOJI
         if isinstance(channel, discord.CategoryChannel):
             suffix = f"-{event.starts_at:%Y%m%d-%H%M}"
             event.created_channel = await channel.create_text_channel(
@@ -106,7 +107,7 @@ async def _process_phase(runtime, event, phase, now):
         event.recruiting_message = await channel.send(
             **message_box(runtime.recruit_message_replace(event.recruitment_template, event.starts_at), event=event, notify=True),
             files=items[-1].imgs if items else [])
-        await event.recruiting_message.add_reaction(guild.RECRUITING_EMOJI)
+        await event.recruiting_message.add_reaction(event.recruitment_emoji(guild))
     elif phase is EventPhase.REMINDER:
         if event.recruiting_message is not None:
             await channel.send(**message_box(f"{event.title} 開始 {event.starts_at:%m/%d %H:%M} / 編成 {event.formation_at:%H:%M}（日本時間） {event.recruiting_message.jump_url}", event=event))
@@ -158,7 +159,7 @@ async def _form_parties(runtime, event, now):
         party.thread = await party.message.create_thread(name=party_thread_name(event.title, name, party.number), auto_archive_duration=60)
         if isinstance(party, runtime.light_party_type):
             if party.membersNum() < party.limit:
-                await party.message.add_reaction(guild.RECRUITING_EMOJI)
+                await party.message.add_reaction(event.recruitment_emoji(guild))
             party.threadControlMessage = await party.thread.send(view=runtime.party_view(event=event, duration=duration))
     for party in event.parties:
         if isinstance(party, runtime.light_party_type):

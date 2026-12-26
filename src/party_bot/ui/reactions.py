@@ -36,9 +36,10 @@ def find_event(guild, message):
 async def handle_raw_reaction(app, payload, *, remove=False):
     received_at = now_jst()
     state = app.states.get(payload.guild_id)
-    if state is None or payload.user_id == app.client.user.id or payload.emoji != state.RECRUITING_EMOJI:
+    if state is None or payload.user_id == app.client.user.id:
         return
-    message = next((message for event in state.events if not event.completed
+    message = next((message for event in state.events
+                    if not event.completed and payload.emoji == event.recruitment_emoji(state)
                     for message in [event.recruiting_message,
                                     *(party.message for party in event.parties or []),
                                     *(getattr(party, 'threadControlMessage', None) for party in event.parties or [])]
@@ -61,10 +62,10 @@ async def handle_reaction(app, reaction, user, *, remove=False, received_at=None
     if user == app.client.user or not getattr(reaction.message, 'guild', None):
         return
     guild = app.states.get(reaction.message.guild.id)
-    if guild is None or reaction.emoji != guild.RECRUITING_EMOJI:
+    if guild is None:
         return
     event = find_event(guild, reaction.message)
-    if event is None or not hasattr(user, 'roles'):
+    if event is None or reaction.emoji != event.recruitment_emoji(guild) or not hasattr(user, 'roles'):
         return
 
     async with event.mutation():

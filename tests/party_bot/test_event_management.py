@@ -46,6 +46,34 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         await command.callback(ctx, title='周回', starts_at='2030-01-02 21:00', **options)
         return self.app.states[123].events[-1]
 
+    async def test_recruit_settings_admin_lists_and_changes_roles(self):
+        original_config = self.config.read_text(encoding='utf-8')
+        command, ctx = await self.command('f-recruit-settings')
+        self.assertTrue(command.default_member_permissions.administrator)
+        role = self.roles[40]
+        role.guild = self.guild
+        ctx.author.guild_permissions = discord.Permissions(manage_guild=True)
+        await command.callback(ctx, target='member', role=role)
+        self.assertIn('管理者権限', ctx.respond.await_args.args[0])
+        self.assertFalse(self.app.recruitment_settings_store.path.exists())
+
+        ctx.author.guild_permissions = discord.Permissions(administrator=True)
+        await command.callback(ctx)
+        current = ctx.respond.await_args.args[0]
+        self.assertIn('<@&20>', current)
+        self.assertIn('参加リアクション絵文字', current)
+        await command.callback(ctx, target='member', role=SimpleNamespace(id=40, guild=SimpleNamespace(id=999)))
+        self.assertIn('同じサーバー', ctx.respond.await_args.args[0])
+        self.assertFalse(self.app.recruitment_settings_store.path.exists())
+
+        await command.callback(ctx, target='member', role=role)
+        self.assertIs(self.app.states[123].MEMBER_ROLE, role)
+        self.assertIn('<@&40>', ctx.respond.await_args.args[0])
+        await self.restart()
+        self.assertIs(self.app.states[123].MEMBER_ROLE, role)
+        self.assertIs(self.app.states[123].LIGHT_PARTY_ROLE, self.roles[60])
+        self.assertEqual(self.config.read_text(encoding='utf-8'), original_config)
+
     async def test_admin_can_change_feedback_destination_and_forum_tag(self):
         config = json.loads(self.config.read_text(encoding='utf-8'))
         config[0]['channels']['party-feedback'] = 9

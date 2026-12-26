@@ -40,6 +40,10 @@ class ViewContext:
     def roles(self):
         return self.event.roles(self.guild)
 
+    @property
+    def recruitment_emoji(self):
+        return self.event.recruitment_emoji(self.guild)
+
 
 class EventView(discord.ui.View):
     """Controls belong to a single event and share its mutation lock."""
@@ -118,7 +122,7 @@ class ApproveView(EventView):
                 member = party.joins.pop(self.message, None) if party else None
                 if member is not None:
                     if party.message:
-                        await party.message.remove_reaction(self.context.guild.RECRUITING_EMOJI, member)
+                        await party.message.remove_reaction(self.context.recruitment_emoji, member)
                     await self.context.event.channel(self.context.guild).send(
                         f'{member.mention} パーティ{party.number}の参加申請がタイムアウト', delete_after=30)
         await super().on_timeout()
@@ -284,7 +288,7 @@ class RecruitView(EventView):
             members = self.context.event.recruiting_members
             if interaction.user in members:
                 members.remove(interaction.user)
-                await interaction.message.remove_reaction(self.context.guild.RECRUITING_EMOJI, interaction.user)
+                await interaction.message.remove_reaction(self.context.recruitment_emoji, interaction.user)
             await interaction.response.send_message('辞退を受け付けました', ephemeral=True, delete_after=10)
             await self.update_recruitment(interaction, remove=True)
 

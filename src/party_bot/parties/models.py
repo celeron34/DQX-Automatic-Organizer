@@ -29,6 +29,10 @@ class PartyContext:
     def roles(self):
         return self.event.roles(self.guild)
 
+    @property
+    def recruitment_emoji(self):
+        return self.event.recruitment_emoji(self.guild)
+
 
 @dataclass
 class RoleInfo:
@@ -143,7 +147,7 @@ class LightParty(Party):
     async def joinRequest(self, member):
         if self.membersNum() >= self.limit or self.isMember(member):
             if self.message:
-                await self.message.remove_reaction(self.context.guild.RECRUITING_EMOJI, member)
+                await self.message.remove_reaction(self.context.recruitment_emoji, member)
             return False
         if member in self.joins.values():
             return False
@@ -167,7 +171,7 @@ class LightParty(Party):
                 if isinstance(target, LightParty) or member == target:
                     del party.joins[message]
                     if party.message:
-                        await party.message.remove_reaction(self.context.guild.RECRUITING_EMOJI, member)
+                        await party.message.remove_reaction(self.context.recruitment_emoji, member)
                     await message.edit(
                         **message_box(f'{member.display_name} の参加申請を終了しました', event=self.context.event),
                         view=self.context.dummy_approve_view(),
@@ -194,7 +198,7 @@ class LightParty(Party):
         if self.membersNum() == self.limit:
             await self.removeJoinRequest(self)
             if self.message:
-                await self.message.clear_reaction(self.context.guild.RECRUITING_EMOJI)
+                await self.message.clear_reaction(self.context.recruitment_emoji)
         if self.message:
             await self.message.edit(**message_box(self.getPartyMessage(self.context.roles), event=self.context.event))
         return True
@@ -214,7 +218,7 @@ class LightParty(Party):
             await self.leaveAllianceParty()
         if self.message:
             await self.message.edit(**message_box(self.getPartyMessage(self.context.roles), event=self.context.event))
-            await self.message.add_reaction(self.context.guild.RECRUITING_EMOJI)
+            await self.message.add_reaction(self.context.recruitment_emoji)
         return True
 
     async def delete(self):
