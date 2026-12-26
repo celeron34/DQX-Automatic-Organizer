@@ -55,6 +55,17 @@ def validate_feedback_destination(guild, channel, tag_query):
     return ChannelSetting(channel.id, tag_id)
 
 
+def _feedback_message_parts(content):
+    while len(content) > 2000:
+        end = content.rfind("\n", 0, 2001)
+        if end <= 0:
+            end = 2000
+        yield content[:end]
+        content = content[end:].lstrip("\n")
+    if content:
+        yield content
+
+
 async def post_party_feedback(guild, event):
     settings = guild.channel_settings.get("party-feedback")
     if settings is None or settings.channel_id is None:
@@ -67,6 +78,10 @@ async def post_party_feedback(guild, event):
     if not forum and not isinstance(channel, discord.TextChannel):
         raise ValueError("感想の投稿先には同じサーバーのテキストまたはフォーラムチャンネルを指定してください")
     tag = feedback_forum_tag(channel, settings.tag_id) if forum else None
+    try:
+        roles = event.roles(guild)
+    except ValueError:
+        roles = guild.ROLES
 
     failures = []
     mentions = discord.AllowedMentions.none()
@@ -77,10 +92,13 @@ async def post_party_feedback(guild, event):
         title = feedback_thread_title(event, party.number)
         content = (f"[パーティスレッド]({party.thread.jump_url})\n"
                    "周回の感想を、このスレッドに投稿してください。\n"
-                   "周回数の登録・修正は `/f-rounds count:周回数` を使用してください。")
+                   "周回数の登録・修正は `/f-rounds count:周回数` を使用してください。\n\n"
+                   f"## 終了時のパーティ編成\n{party.getPartyMessage(roles)}")
+        messages = _feedback_message_parts(content)
+        first_message = next(messages)
         try:
             if forum:
-                thread = await channel.create_thread(name=title, content=content, applied_tags=[tag] if tag else [],
+                thread = await channel.create_thread(name=title, content=first_message, applied_tags=[tag] if tag else [],
                                                      allowed_mentions=mentions)
             else:
                 starter = await channel.send(f"**{markdownEsc(title)}**", allowed_mentions=mentions)
@@ -88,8 +106,10 @@ async def post_party_feedback(guild, event):
             event.feedback_threads[thread.id] = party.number
             event.checkpoint()
             if not forum:
-                await thread.send(content, allowed_mentions=mentions)
+                await thread.send(first_message, allowed_mentions=mentions)
             await party.thread.send(f"[周回の感想スレッド]({thread.jump_url})", allowed_mentions=mentions)
+            for message in messages:
+                await thread.send(message, allowed_mentions=mentions)
         except discord.HTTPException as error:
             failures.append(f"パーティ{party.number}（{error}）")
     if failures:

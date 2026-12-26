@@ -186,8 +186,11 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         event.definition.title = '防' * 100
         state = self.app.states[123]
         context = self.app.party_context(state, event)
-        event.parties = [SpeedParty(1, {self.roles[10]: 1}, context=context),
-                         LightParty(2, context=context)]
+        role = self.roles[10]
+        full = SpeedParty(1, {role: 2}, context=context)
+        full.addMember(Participant(self.guild.get_member(101), {role}), role)
+        light = LightParty(2, [Participant(self.guild.get_member(102), {role}), Guest()], context=context)
+        event.parties = [full, light]
         for party in event.parties:
             party.thread = SimpleNamespace(id=20 + party.number, parent_id=1,
                                            jump_url=f'party/{party.number}', send=AsyncMock())
@@ -205,8 +208,14 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
             title = starter.create_thread.await_args.kwargs['name']
             self.assertLessEqual(len(title), 100)
             self.assertTrue(title.endswith(f'パーティ{party.number}'))
-            self.assertIn(party.thread.jump_url, thread.send.await_args.args[0])
+            content = thread.send.await_args.args[0]
+            self.assertIn(party.thread.jump_url, content)
+            self.assertIn('終了時のパーティ編成', content)
+            self.assertIn(f'<@{100 + party.number}>emoji10', content)
+            self.assertEqual(thread.send.await_args.kwargs['allowed_mentions'].to_dict()['parse'], [])
             self.assertIn(thread.jump_url, party.thread.send.await_args.args[0])
+        self.assertIn('空き', feedback_threads[0].send.await_args.args[0])
+        self.assertIn('ゲスト', feedback_threads[1].send.await_args.args[0])
 
         restored, = await self.restart()
         self.assertEqual(restored.feedback_threads, {41: 1, 42: 2})
@@ -224,19 +233,20 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(titles[-1].endswith('パーティ2｜12周'))
         self.assertLessEqual(len(titles[-1]), 100)
 
-    async def test_forum_feedback_uses_configured_tag_and_links_back(self):
+    async def test_forum_feedback_uses_configured_tag_and_posts_long_roster(self):
         config = json.loads(self.config.read_text(encoding='utf-8'))
         config[0]['channels']['party-feedback'] = 11
         config[0]['party_feedback_tag_id'] = 15
         self.config.write_text(json.dumps(config), encoding='utf-8')
-        feedback = SimpleNamespace(id=42, jump_url='feedback/1')
+        feedback = SimpleNamespace(id=42, jump_url='feedback/1', send=AsyncMock())
         tag = SimpleNamespace(id=15)
         destination = self.channels[11] = Mock(
             spec=discord.ForumChannel, id=11, get_tag=Mock(return_value=tag),
             flags=SimpleNamespace(require_tag=True), create_thread=AsyncMock(return_value=feedback))
-        event = await self.create(create_feedback_threads=True)
+        event = await self.create(create_feedback_threads=True, light_party_limit=99)
         state = self.app.states[123]
-        party = LightParty(1, context=self.app.party_context(state, event))
+        members = [Participant(self.guild.get_member(10**17 + index), {self.roles[10]}) for index in range(80)]
+        party = LightParty(1, members, context=self.app.party_context(state, event))
         party.thread = SimpleNamespace(id=21, parent_id=1, jump_url='party/1', send=AsyncMock())
         event.parties = [party]
         await advance_event(self.app.schedulers[123].runtime, event, event.ends_at)
@@ -245,8 +255,18 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.feedback_threads, {42: 1})
         destination.get_tag.assert_called_once_with(15)
         destination.create_thread.assert_awaited_once()
-        self.assertEqual(destination.create_thread.await_args.kwargs['applied_tags'], [tag])
-        self.assertIn(party.thread.jump_url, destination.create_thread.await_args.kwargs['content'])
+        forum_post = destination.create_thread.await_args.kwargs
+        self.assertEqual(forum_post['applied_tags'], [tag])
+        self.assertIn(party.thread.jump_url, forum_post['content'])
+        self.assertIn('終了時のパーティ編成', forum_post['content'])
+        self.assertIn(members[0].mention, forum_post['content'])
+        self.assertEqual(forum_post['allowed_mentions'].to_dict()['parse'], [])
+        feedback.send.assert_awaited_once()
+        continuation = feedback.send.await_args
+        self.assertIn(members[-1].mention, continuation.args[0])
+        self.assertEqual(continuation.kwargs['allowed_mentions'].to_dict()['parse'], [])
+        self.assertLessEqual(len(forum_post['content']), 2000)
+        self.assertLessEqual(len(continuation.args[0]), 2000)
         self.assertIn(feedback.jump_url, party.thread.send.await_args.args[0])
 
     async def test_event_feedback_setting_survives_restart_and_skips_posts_when_disabled(self):

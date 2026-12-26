@@ -256,13 +256,14 @@ class SpeedParty(Party):
 
     def getPartyMessage(self, guildRolesEmoji):
         emoji = self.context.guild.FULLPARTY_EMOJI or ''
+        vacant_slot = '空き' if self.context.event.completed else '募集中'
         msg = f'\\| {emoji} フルパーティ:{self.number}'
         for index, (role, members) in enumerate(self.members.items()):
             if index == 4:
                 msg += '\n-# = = = = = = = = = = = = = ='
             for member in members:
                 role_emoji = str(guildRolesEmoji[role].emoji or guildRolesEmoji[role].name) if role in guildRolesEmoji else ''
-                msg += f'\n{role_emoji} \\| {member.mention if member else "募集中"}'
+                msg += f'\n{role_emoji} \\| {member.mention if member else vacant_slot}'
                 if member:
                     msg += ''.join(str(guildRolesEmoji[r].emoji or guildRolesEmoji[r].name) for r in member.roles if r in guildRolesEmoji)
         return msg
