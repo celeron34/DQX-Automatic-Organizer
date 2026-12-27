@@ -53,6 +53,12 @@ class Guild:
         _, attribute = RECRUITMENT_SETTINGS[target]
         setattr(self, attribute, value)
 
+    def formation_role_label(self, role):
+        if role is None:
+            return "削除済みロール"
+        info = self.ROLES.get(role)
+        return str(info.emoji) if info and info.emoji else role.name
+
     def add_event(self, definition: EventDefinition) -> EventInstance:
         if not definition.is_configured:
             raise ValueError("An event needs a title and start time")

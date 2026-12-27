@@ -5,6 +5,7 @@ import logging
 import discord
 from bot_common.messages import DEFAULT_COLOR, message_box
 from ..services.auto_schedule import MAX_REFRESH_HOURS
+from ..support_utils import formation_summary
 
 
 class SetupModal(discord.ui.Modal):
@@ -105,16 +106,14 @@ class EventSetupView(SetupView):
 
     def render(self):
         d = self.definition
-        roles = []
-        for role_id, count in (d.formation or {}).items():
-            role = self.state.GUILD.get_role(role_id)
-            roles.append(f'{role.name if role else "削除済みロール"}×{count}')
+        roles = ((self.state.formation_role_label(self.state.GUILD.get_role(role_id)), count)
+                 for role_id, count in (d.formation or {}).items())
         start = d.starts_at.strftime('%Y-%m-%d %H:%M') if d.starts_at else '未設定（基本設定から入力）'
         feedback = '作成する' if d.create_feedback_threads else '作成しない'
         return (f'イベント設定（保存するまで反映されません）\n名前: {d.title or "未設定"}\n開始: {start}（日本時間）\n'
                 f'編成時刻: 開始{d.formation_before}分前 / 募集: {d.recruit_before}分前 / リマインド: {str(d.remind_before)+"分前" if d.remind_before else "なし"} / 終了: {d.end_after}分後\n'
                 f'投稿先: <#{d.channel_id or self.state.PARTY_CH.id}> / 小規模定員: {d.light_party_limit}人 / 報告スレッド: {feedback}\n'
-                f'編成: {", ".join(roles)[:450]}\n募集文: {d.recruitment_text[:200] or "Bot設定を使用"}')
+                f'編成: {formation_summary(roles)}\n募集文: {d.recruitment_text[:200] or "Bot設定を使用"}')
 
     def apply_draft(self, definition):
         if definition.starts_at is not None:

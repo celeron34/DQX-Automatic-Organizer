@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+from discord import PartialEmoji
+
 from party_bot.events.definition import EventDefinition, EventInstance, EventPhase
 from party_bot.main import PartyApplication, create_bot
 from party_bot.services.defense_schedule import now_jst
@@ -417,6 +419,9 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         return command, ctx
 
     async def test_formation_creates_named_event_at_requested_time_and_survives_refresh(self):
+        get_emoji = self.client.get_emoji
+        role_emoji = PartialEmoji(name='healer', id=1234567890123456789, animated=True)
+        self.client.get_emoji = lambda key: role_emoji if key == 10 else get_emoji(key)
         command, ctx = await self.formation_command()
         with patch('party_bot.commands.now_jst', return_value=datetime(2030, 1, 1, 12)):
             await command.callback(ctx, title=' 防衛軍周回 ', starts_at='2030-01-02 00:15')
@@ -434,7 +439,7 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
                 '開始: 2030-01-02 00:15\n'
                 '終了: 2030-01-02 01:15\n\n'
                 '編成\n'
-                'role10: 1人\n\n'
+                '<a:healer:1234567890123456789>: 1人\n\n'
                 f'募集インスタンスID: {event.event_id}'
             ))
         self.assertEqual(event.title, '防衛軍周回')

@@ -40,6 +40,10 @@ class RoleInfo:
     name: str
     count: int
 
+    @property
+    def label(self) -> str:
+        return str(self.emoji or self.name)
+
 
 class PartyMember:
     def __init__(self, user, roles):

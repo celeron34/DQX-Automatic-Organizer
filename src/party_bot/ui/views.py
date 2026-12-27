@@ -11,6 +11,7 @@ import discord
 from bot_common.messages import message_box
 
 from party_bot.services.defense_schedule import now_jst
+from party_bot.support_utils import formation_summary
 
 
 @dataclass(frozen=True)
@@ -342,7 +343,7 @@ class EventListView(discord.ui.View):
             lines.append(f"小規模パーティ定員: {event.definition.light_party_limit}人 / 報告スレッド: {feedback}")
             try:
                 formation = event.roles(self.state)
-                lines.append("編成: " + ", ".join(f"{info.name}×{info.count}" for info in formation.values())[:250])
+                lines.append("編成: " + formation_summary((info.label, info.count) for info in formation.values()))
             except ValueError:
                 lines.append("編成: 設定したロールが見つかりません")
             if event.error:

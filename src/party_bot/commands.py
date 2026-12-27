@@ -17,7 +17,7 @@ from .services.settings import (PARTY_CHANNEL_SETTINGS, RECRUITMENT_EMOJIS, RECR
 from .services.formation_templates import FormationTemplate
 from .ui.setup import EventSetupView, AutoSetupView
 from .ui.views import EventListView, RebootView
-from .support_utils import markdownEsc
+from .support_utils import formation_summary, markdownEsc
 
 
 def register_slash_commands(client, app):
@@ -414,11 +414,9 @@ def register_slash_commands(client, app):
             lines = [f"編成テンプレート {page}/{pages}ページ"]
             for name in names[(page - 1) * 3:page * 3]:
                 template = app.formation_templates.get(state.GUILD.id, name)
-                roles = []
-                for role_id, count in template.formation.items():
-                    role = state.GUILD.get_role(role_id)
-                    roles.append(f"{role.name if role else '削除済みロール'}×{count}")
-                lines.append(f"{name} / 小規模定員 {template.light_party_limit}人\n" + ", ".join(roles)[:300])
+                roles = ((state.formation_role_label(state.GUILD.get_role(role_id)), count)
+                         for role_id, count in template.formation.items())
+                lines.append(f"{name} / 小規模定員 {template.light_party_limit}人\n{formation_summary(roles)}")
             await ctx.respond(**message_box("\n".join(lines) if names else "編成テンプレートはありません"), ephemeral=True,
                               allowed_mentions=discord.AllowedMentions.none())
         except ValueError as error:
@@ -719,7 +717,8 @@ def register_slash_commands(client, app):
                         event.definition.formation = previous
                         event.schedule_override = was_override
                         raise
-            await ctx.respond(f"`{event.event_id[:8]}` の {role.name} を {count}人に設定・保存しました。",
+            label = state.formation_role_label(role)
+            await ctx.respond(f"`{event.event_id[:8]}` の {label} を {count}人に設定・保存しました。",
                               ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         except ValueError as error:
             await event_error(ctx, error)

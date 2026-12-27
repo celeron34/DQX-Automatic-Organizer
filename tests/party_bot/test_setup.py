@@ -144,6 +144,8 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dialog_template_selection_and_role_count_modal(self):
         view = await self.open_create()
+        emoji = '<:healer:1234567890123456789>'
+        self.app.states[123].ROLES[self.roles[10]].emoji = emoji
         self.app.formation_templates.save(123, FormationTemplate('専用', {10: 2}, 6))
         view.update_templates()
         action = self.interaction()
@@ -161,6 +163,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         await modal.callback(action)
         self.assertEqual(view.definition.formation, {10: 3})
         self.assertEqual(self.app.formation_templates.get(123, '専用').formation, {10: 2})
+        self.assertIn(f'編成: {emoji}×3', message_text(action.response.edit_message.await_args))
 
     async def test_dialog_save_failure_allows_retry_without_duplicate_event(self):
         view = await self.open_create()

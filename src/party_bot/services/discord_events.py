@@ -30,8 +30,8 @@ def _formation_description(event, state, limit):
     for info in roles.values():
         if info.count <= 0:
             continue
-        name = " ".join(info.name.splitlines())
-        line = f"{name}: {info.count}人"
+        label = " ".join(info.label.splitlines())
+        line = f"{label}: {info.count}人"
         remaining -= 1 + len(line.encode("utf-16-le")) // 2
         if remaining < 0:
             lines.append("…")

@@ -12,7 +12,7 @@ from party_bot.commands import register_slash_commands
 from party_bot.events.definition import EventDefinition, EventPhase
 from party_bot.events.party_event import advance_event
 from party_bot.main import PartyApplication
-from party_bot.parties.models import Guest, Participant, LightParty, SpeedParty
+from party_bot.parties.models import Guest, Participant, LightParty, RoleInfo, SpeedParty
 from party_bot.services.defense_schedule import DefenseScheduleEntry
 
 
@@ -540,6 +540,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.roles[99] = role
         command, ctx = await self.command('f-event-role')
         await command.callback(ctx, event_id=first.event_id[:8], role=role, count=2)
+        self.assertIn('専用ロール を 2人', message_text(ctx.respond.await_args))
         self.assertEqual(first.definition.formation, {10: 1, 99: 2})
         self.assertEqual(second.definition.formation, {10: 1})
         participants = [Participant(SimpleNamespace(id=i, mention=str(i), display_name=str(i)), {r})
@@ -549,6 +550,21 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parties[0].membersNum(), 3)
         self.assertEqual(len(parties[0].members[role]), 2)
         self.assertEqual(self.app.states[123].ROLES[self.roles[10]].count, 1)
+
+        configured_role = self.roles[10]
+        configured_role.guild = self.guild
+        configured_role.managed = False
+        configured_role.is_default.return_value = False
+        await command.callback(ctx, event_id=first.event_id[:8], role=configured_role, count=1)
+        self.assertIn('emoji10 を 1人', message_text(ctx.respond.await_args))
+
+        listing, ctx = await self.command('f-events')
+        state = self.app.states[123]
+        emoji = discord.PartialEmoji(name='healer', id=1234567890123456789)
+        state.ROLES[self.roles[10]].emoji = emoji
+        await listing.callback(ctx)
+        self.assertIn(f'編成: {emoji}×1, 専用ロール×2', message_text(ctx.respond.await_args))
+
         restored = await self.restart()
         self.assertEqual(next(e for e in restored if e.event_id == first.event_id).definition.formation, {10: 1, 99: 2})
 
@@ -675,7 +691,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
                 '開始: 2030-01-01 16:00\n'
                 '終了: 2030-01-01 17:00\n\n'
                 '編成\n'
-                'role10: 1人\n\n'
+                'emoji10: 1人\n\n'
                 f'募集インスタンスID: {event.event_id}'
             ))
         self.assertEqual(state.events, [event])
@@ -704,7 +720,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(event.definition.formation, {10: 1, 40: 2})
         remote.edit.assert_awaited_once_with(
-            description=fields['description'].replace('role10: 1人', 'role10: 1人\nrole40: 2人'))
+            description=fields['description'].replace('emoji10: 1人', 'emoji10: 1人\nrole40: 2人'))
         self.guild.create_scheduled_event.assert_awaited_once()
 
     async def test_discord_registration_recovers_after_lost_create_response(self):
@@ -933,6 +949,27 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
 
         await listing.callback(ctx, page=2)
         self.assertEqual(message_text(ctx.respond.await_args), 'ページは1〜1を指定してください')
+
+    async def test_event_list_keeps_emoji_markup_whole_in_long_formations(self):
+        event = await self.create()
+        listing, ctx = await self.command('f-events')
+        state = self.app.states[123]
+        emoji = discord.PartialEmoji(name='formation_role', id=1234567890123456789, animated=True)
+        for role_id in range(100, 140):
+            role = self.roles[role_id] = Mock(id=role_id)
+            role.name = f'role{role_id}'
+            state.ROLES[role] = RoleInfo(emoji, role.name, 1)
+        event.definition.formation = dict.fromkeys(range(100, 140), 1)
+
+        await listing.callback(ctx)
+
+        description = message_text(ctx.respond.await_args)
+        summary = description.split('編成: ', 1)[1]
+        entries = summary.split(', ')
+        self.assertGreater(len(entries), 1)
+        self.assertLess(len(entries), 40)
+        self.assertEqual(entries[-1], '…')
+        self.assertTrue(all(entry == f'{emoji}×1' for entry in entries[:-1]))
 
     async def test_event_commands_accept_discord_role_override(self):
         event = await self.create()
@@ -1276,6 +1313,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         await listing.callback(ctx)
         self.assertIn('標準編成', message_text(ctx.respond.call_args))
         self.assertIn('定員 4人', message_text(ctx.respond.call_args))
+        self.assertIn('emoji10×1', message_text(ctx.respond.call_args))
 
     async def test_templates_are_guild_scoped_and_deleted_roles_block_creation(self):
         from party_bot.services.formation_templates import FormationTemplate
@@ -1291,6 +1329,9 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         await create.callback(ctx, title='不可', starts_at='2030-01-02 21:00', template='削除済み')
         self.assertIn('ロールが見つかりません', message_text(ctx.respond.call_args))
         self.assertEqual(self.app.states[123].events, [])
+        listing, ctx = await self.command('f-templates')
+        await listing.callback(ctx)
+        self.assertIn('削除済みロール×1', message_text(ctx.respond.await_args))
 
     async def test_template_write_failure_preserves_existing_template(self):
         from party_bot.services.formation_templates import FormationTemplate

@@ -14,6 +14,21 @@ def party_thread_name(title, kind, number):
     return title[:max(0, 100 - len(suffix))] + suffix
 
 
+def formation_summary(roles):
+    """Limit the summary to whole entries so custom emoji markup stays intact."""
+    entries = []
+    remaining = 1000 - len(", …")
+    for label, count in roles:
+        entry = f"{label}×{count}"
+        length = len(entry.encode("utf-16-le")) // 2
+        if length > remaining:
+            entries.append("…")
+            break
+        entries.append(entry)
+        remaining -= length + len(", ")
+    return ", ".join(entries)
+
+
 def markdownEsc(line:str):
     replaceChars = {'_', '*', '>', '-', '~', '[', ']', '(', ')', '@', '#', '`'}
     line = line.replace('\\', '\\\\')
