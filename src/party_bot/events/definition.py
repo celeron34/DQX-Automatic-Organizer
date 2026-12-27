@@ -137,7 +137,7 @@ class EventInstance:
     schedule_override: bool = False
     recruiting_emoji: Any = None
     publish_to_discord: bool = False
-    feedback_threads: dict[int, int] = field(default_factory=dict)  # Thread ID to party number
+    feedback_threads: dict[int, int | tuple[int, int]] = field(default_factory=dict)  # Thread ID to party numbers
     checkpoint: Any = field(default=lambda: None, repr=False, compare=False)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
     interaction_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)

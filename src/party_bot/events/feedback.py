@@ -3,13 +3,21 @@
 import discord
 
 from bot_common.messages import message_box
+from ..parties.models import LightParty
 from ..services.settings import ChannelSetting
 from ..support_utils import markdownEsc
 
 
-def feedback_thread_title(event, party_number, count=None):
+def _feedback_party_name(party_numbers):
+    if isinstance(party_numbers, int):
+        return f"パーティ{party_numbers}"
+    first, second = party_numbers
+    return f"パーティ{first}・{second}（同盟）"
+
+
+def feedback_thread_title(event, party_numbers, count=None):
     prefix = f"{event.starts_at:%Y/%m/%d %H:%M} "
-    suffix = f" パーティ{party_number}"
+    suffix = f" {_feedback_party_name(party_numbers)}"
     if count is not None:
         suffix += f"｜{count}周"
     title = " ".join(event.title.split())[:100 - len(prefix) - len(suffix)].rstrip()
@@ -70,12 +78,26 @@ def _feedback_roster_parts(content):
         yield content
 
 
+def _feedback_groups(parties):
+    remaining = set(parties)
+    for party in parties:
+        if party not in remaining:
+            continue
+        remaining.remove(party)
+        partner = party.alliance if isinstance(party, LightParty) else None
+        if isinstance(partner, LightParty) and partner in remaining and partner.alliance is party:
+            remaining.remove(partner)
+            yield tuple(sorted((party, partner), key=lambda member: member.number))
+        else:
+            yield (party,)
+
+
 async def post_party_feedback(guild, event):
     settings = guild.channel_settings.get("party-feedback")
     if settings is None or settings.channel_id is None:
         return
-    parties = [party for party in event.parties or [] if party.thread is not None]
-    if not parties:
+    parties = event.parties or []
+    if not any(party.thread is not None for party in parties):
         return
     channel = guild.GUILD.get_channel(settings.channel_id)
     forum = isinstance(channel, discord.ForumChannel)
@@ -89,15 +111,24 @@ async def post_party_feedback(guild, event):
 
     failures = []
     mentions = discord.AllowedMentions.none()
-    for party in parties:
-        if party.thread.parent_id == channel.id:
-            failures.append(f"パーティ{party.number}（感想の投稿先とパーティスレッドの親チャンネルが同じです）")
+    for group in _feedback_groups(parties):
+        linked_parties = [party for party in group if party.thread is not None]
+        if not linked_parties:
             continue
-        title = feedback_thread_title(event, party.number)
-        guide = (f"[パーティスレッド]({party.thread.jump_url})\n"
-                 "周回の感想を、このスレッドに投稿してください。\n"
-                 "周回数の登録・修正は `/f-rounds count:周回数` を使用してください。")
-        roster = f"## 終了時のパーティ編成\n{party.getPartyMessage(roles)}"
+        allied = len(group) == 2
+        party_numbers = (group[0].number, group[1].number) if allied else group[0].number
+        party_name = _feedback_party_name(party_numbers)
+        if any(party.thread.parent_id == channel.id for party in linked_parties):
+            failures.append(f"{party_name}（感想の投稿先とパーティスレッドの親チャンネルが同じです）")
+            continue
+        title = feedback_thread_title(event, party_numbers)
+        links = []
+        for party in linked_parties:
+            label = f"パーティ{party.number}のスレッド" if allied else "パーティスレッド"
+            links.append(f"[{label}]({party.thread.jump_url})")
+        guide = "\n".join([*links, "周回の感想を、このスレッドに投稿してください。",
+                           "周回数の登録・修正は `/f-rounds count:周回数` を使用してください。"])
+        roster = "## 終了時のパーティ編成\n" + "\n\n".join(party.getPartyMessage(roles) for party in group)
         parts = _feedback_roster_parts(roster)
         first_message = message_box(next(parts), event=event)
         try:
@@ -107,15 +138,20 @@ async def post_party_feedback(guild, event):
             else:
                 starter = await channel.send(f"**{markdownEsc(title)}**", allowed_mentions=mentions)
                 thread = await starter.create_thread(name=title)
-            event.feedback_threads[thread.id] = party.number
+            event.feedback_threads[thread.id] = party_numbers
             event.checkpoint()
             if not forum:
                 await thread.send(**first_message, allowed_mentions=mentions)
             for part in parts:
                 await thread.send(**message_box(part, event=event), allowed_mentions=mentions)
             await thread.send(guide, allowed_mentions=mentions)
-            await party.thread.send(f"[周回の感想スレッド]({thread.jump_url})", allowed_mentions=mentions)
         except discord.HTTPException as error:
-            failures.append(f"パーティ{party.number}（{error}）")
+            failures.append(f"{party_name}（{error}）")
+            continue
+        for party in linked_parties:
+            try:
+                await party.thread.send(f"[周回の感想スレッド]({thread.jump_url})", allowed_mentions=mentions)
+            except discord.HTTPException as error:
+                failures.append(f"パーティ{party.number}（{error}）")
     if failures:
         raise RuntimeError("感想スレッドの作成・リンクに失敗しました: " + "、".join(failures))

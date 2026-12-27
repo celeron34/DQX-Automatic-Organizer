@@ -67,7 +67,7 @@ def snapshot(event):
             "recruiting_emoji": emoji,
             "formation_message": message_ref(event.formation_message),
             "recruitment_template": event.recruitment_template,
-            "feedback_threads": {str(thread_id): number for thread_id, number in event.feedback_threads.items()},
+            "feedback_threads": {str(thread_id): numbers for thread_id, numbers in event.feedback_threads.items()},
             "recruiting_members": [member.id for member in event.recruiting_members], "parties": parties}
 
 
@@ -96,7 +96,8 @@ def decode(data):
         cancelled=data.get("cancelled", False), error=data.get("error"),
         recruiting_emoji=emoji,
         recruitment_template=data.get("recruitment_template", ""),
-        feedback_threads={int(thread_id): number for thread_id, number in data.get("feedback_threads", {}).items()},
+        feedback_threads={int(thread_id): tuple(numbers) if isinstance(numbers, list) else numbers
+                          for thread_id, numbers in data.get("feedback_threads", {}).items()},
         processed_phases={EventPhase(p) for p in data.get("processed_phases", [])})
     if data.get("failed_phase"):
         event.failed_phase = EventPhase(data["failed_phase"])

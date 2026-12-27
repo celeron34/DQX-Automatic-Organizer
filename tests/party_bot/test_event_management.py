@@ -244,31 +244,37 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(titles[-1].endswith('パーティ2｜12周'))
         self.assertLessEqual(len(titles[-1]), 100)
 
-    async def test_forum_feedback_uses_configured_tag_and_posts_long_roster(self):
+    async def test_allied_parties_share_a_tagged_forum_post_and_round_count(self):
         config = json.loads(self.config.read_text(encoding='utf-8'))
         config[0]['channels']['party-feedback'] = 11
         config[0]['party_feedback_tag_id'] = 15
         self.config.write_text(json.dumps(config), encoding='utf-8')
-        feedback = SimpleNamespace(id=42, jump_url='feedback/1', send=AsyncMock())
+        feedback = Mock(spec=discord.Thread, id=42, jump_url='feedback/1', send=AsyncMock(), edit=AsyncMock())
         tag = SimpleNamespace(id=15)
         destination = self.channels[11] = Mock(
             spec=discord.ForumChannel, id=11, get_tag=Mock(return_value=tag),
             flags=SimpleNamespace(require_tag=True), create_thread=AsyncMock(return_value=feedback))
-        event = await self.create(create_feedback_threads=True, light_party_limit=99)
+        event = await self.create(create_feedback_threads=True, light_party_limit=50)
         state = self.app.states[123]
         role = self.roles[10]
         state.ROLES[role].emoji = '<:healer:1234567890123456789>'
-        members = [Participant(self.guild.get_member(10**17 + index), {role}) for index in range(99)]
-        party = LightParty(1, members, context=self.app.party_context(state, event))
-        party.thread = SimpleNamespace(id=21, parent_id=1, jump_url='party/1', send=AsyncMock())
-        event.parties = [party]
+        members = [Participant(self.guild.get_member(10**17 + index), {role}) for index in range(100)]
+        context = self.app.party_context(state, event)
+        first = LightParty(1, members[:50], context=context)
+        second = LightParty(2, members[50:], context=context)
+        event.parties = [second, first]
+        self.assertTrue(await second.addAllianceParty(first))
+        for party in event.parties:
+            party.thread = SimpleNamespace(id=20 + party.number, parent_id=1,
+                                           jump_url=f'party/{party.number}', send=AsyncMock())
         await advance_event(self.app.schedulers[123].runtime, event, event.ends_at)
 
         self.assertIsNone(event.error)
-        self.assertEqual(event.feedback_threads, {42: 1})
+        self.assertEqual(event.feedback_threads, {42: (1, 2)})
         destination.get_tag.assert_called_once_with(15)
         destination.create_thread.assert_awaited_once()
         forum_post = destination.create_thread.await_args.kwargs
+        self.assertTrue(forum_post['name'].endswith('パーティ1・2（同盟）'))
         self.assertEqual(forum_post['applied_tags'], [tag])
         self.assertIsNone(forum_post['content'])
         first_embed, = forum_post['embeds']
@@ -281,13 +287,23 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(continuation['allowed_mentions'].to_dict()['parse'], [])
         self.assertLessEqual(len(first_embed.description), 4096)
         self.assertLessEqual(len(next_embed.description), 4096)
+        roles = event.roles(state)
         self.assertEqual(f'{first_embed.description}\n{next_embed.description}',
-                         f'## 終了時のパーティ編成\n{party.getPartyMessage(event.roles(state))}')
+                         f'## 終了時のパーティ編成\n{first.getPartyMessage(roles)}\n\n{second.getPartyMessage(roles)}')
         guide, = guide_post.args
-        self.assertIn(party.thread.jump_url, guide)
         self.assertIn('周回の感想を、このスレッドに投稿してください。', guide)
         self.assertIn('/f-rounds', guide)
-        self.assertIn(feedback.jump_url, party.thread.send.await_args.args[0])
+        for party in event.parties:
+            self.assertIn(party.thread.jump_url, guide)
+            party.thread.send.assert_awaited_once()
+            self.assertIn(feedback.jump_url, party.thread.send.await_args.args[0])
+
+        restored, = await self.restart()
+        self.assertEqual(restored.feedback_threads, {42: (1, 2)})
+        command, ctx = await self.command('f-rounds')
+        ctx.channel = feedback
+        await command.callback(ctx, count=12)
+        feedback.edit.assert_awaited_once_with(name=f"{forum_post['name']}｜12周")
 
     async def test_event_feedback_setting_survives_restart_and_skips_posts_when_disabled(self):
         config = json.loads(self.config.read_text(encoding='utf-8'))
