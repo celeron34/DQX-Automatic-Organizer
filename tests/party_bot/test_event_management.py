@@ -127,6 +127,11 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         text_channel = self.channels[12] = Mock(
             spec=discord.TextChannel, id=12, guild=self.guild,
             permissions_for=Mock(return_value=discord.Permissions.all()))
+        text_channel.permissions_for.return_value.embed_links = False
+        await command.callback(ctx, target='party-feedback', channel=text_channel)
+        self.assertIn('埋め込みリンク', ctx.respond.await_args.args[0])
+        self.assertEqual(state.channel_settings['party-feedback'].channel_id, 11)
+        text_channel.permissions_for.return_value.embed_links = True
         await command.callback(ctx, target='party-feedback', channel=text_channel)
         await self.app.fetch()
         setting = state.channel_settings['party-feedback']
@@ -204,18 +209,24 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(event.completed)
         self.assertIsNone(event.error)
         self.assertEqual(destination.send.await_count, 2)
-        for party, thread, starter in zip(event.parties, feedback_threads, starters):
+        for party, thread, starter, slot in zip(event.parties, feedback_threads, starters, ('空き', 'ゲスト')):
             title = starter.create_thread.await_args.kwargs['name']
             self.assertLessEqual(len(title), 100)
             self.assertTrue(title.endswith(f'パーティ{party.number}'))
-            content = thread.send.await_args.args[0]
-            self.assertIn(party.thread.jump_url, content)
-            self.assertIn('終了時のパーティ編成', content)
-            self.assertIn(f'<@{100 + party.number}>emoji10', content)
-            self.assertEqual(thread.send.await_args.kwargs['allowed_mentions'].to_dict()['parse'], [])
+            roster_post, guide_post = thread.send.await_args_list
+            posted = roster_post.kwargs
+            self.assertIsNone(posted['content'])
+            embed, = posted['embeds']
+            self.assertEqual(embed.color.value, event.color)
+            self.assertIn('終了時のパーティ編成', embed.description)
+            self.assertIn(f'<@{100 + party.number}>emoji10', embed.description)
+            self.assertIn(slot, embed.description)
+            self.assertEqual(posted['allowed_mentions'].to_dict()['parse'], [])
+            guide, = guide_post.args
+            self.assertIn(party.thread.jump_url, guide)
+            self.assertIn('周回の感想を、このスレッドに投稿してください。', guide)
+            self.assertIn('/f-rounds', guide)
             self.assertIn(thread.jump_url, party.thread.send.await_args.args[0])
-        self.assertIn('空き', feedback_threads[0].send.await_args.args[0])
-        self.assertIn('ゲスト', feedback_threads[1].send.await_args.args[0])
 
         restored, = await self.restart()
         self.assertEqual(restored.feedback_threads, {41: 1, 42: 2})
@@ -245,7 +256,9 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
             flags=SimpleNamespace(require_tag=True), create_thread=AsyncMock(return_value=feedback))
         event = await self.create(create_feedback_threads=True, light_party_limit=99)
         state = self.app.states[123]
-        members = [Participant(self.guild.get_member(10**17 + index), {self.roles[10]}) for index in range(80)]
+        role = self.roles[10]
+        state.ROLES[role].emoji = '<:healer:1234567890123456789>'
+        members = [Participant(self.guild.get_member(10**17 + index), {role}) for index in range(99)]
         party = LightParty(1, members, context=self.app.party_context(state, event))
         party.thread = SimpleNamespace(id=21, parent_id=1, jump_url='party/1', send=AsyncMock())
         event.parties = [party]
@@ -257,16 +270,23 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         destination.create_thread.assert_awaited_once()
         forum_post = destination.create_thread.await_args.kwargs
         self.assertEqual(forum_post['applied_tags'], [tag])
-        self.assertIn(party.thread.jump_url, forum_post['content'])
-        self.assertIn('終了時のパーティ編成', forum_post['content'])
-        self.assertIn(members[0].mention, forum_post['content'])
+        self.assertIsNone(forum_post['content'])
+        first_embed, = forum_post['embeds']
+        self.assertEqual(first_embed.color.value, event.color)
         self.assertEqual(forum_post['allowed_mentions'].to_dict()['parse'], [])
-        feedback.send.assert_awaited_once()
-        continuation = feedback.send.await_args
-        self.assertIn(members[-1].mention, continuation.args[0])
-        self.assertEqual(continuation.kwargs['allowed_mentions'].to_dict()['parse'], [])
-        self.assertLessEqual(len(forum_post['content']), 2000)
-        self.assertLessEqual(len(continuation.args[0]), 2000)
+        continuation_post, guide_post = feedback.send.await_args_list
+        continuation = continuation_post.kwargs
+        next_embed, = continuation['embeds']
+        self.assertEqual(next_embed.color.value, event.color)
+        self.assertEqual(continuation['allowed_mentions'].to_dict()['parse'], [])
+        self.assertLessEqual(len(first_embed.description), 4096)
+        self.assertLessEqual(len(next_embed.description), 4096)
+        self.assertEqual(f'{first_embed.description}\n{next_embed.description}',
+                         f'## 終了時のパーティ編成\n{party.getPartyMessage(event.roles(state))}')
+        guide, = guide_post.args
+        self.assertIn(party.thread.jump_url, guide)
+        self.assertIn('周回の感想を、このスレッドに投稿してください。', guide)
+        self.assertIn('/f-rounds', guide)
         self.assertIn(feedback.jump_url, party.thread.send.await_args.args[0])
 
     async def test_event_feedback_setting_survives_restart_and_skips_posts_when_disabled(self):

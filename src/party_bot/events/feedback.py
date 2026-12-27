@@ -2,6 +2,7 @@
 
 import discord
 
+from bot_common.messages import message_box
 from ..services.settings import ChannelSetting
 from ..support_utils import markdownEsc
 
@@ -35,6 +36,8 @@ def validate_feedback_destination(guild, channel, tag_query):
     permissions = channel.permissions_for(guild.GUILD.me)
     if not (permissions.view_channel and permissions.send_messages and permissions.send_messages_in_threads):
         raise ValueError("投稿先でBotにチャンネルの閲覧・投稿・スレッド内投稿の権限が必要です")
+    if not permissions.embed_links:
+        raise ValueError("感想の投稿先でBotに埋め込みリンクの権限が必要です")
     if isinstance(channel, discord.TextChannel):
         if not permissions.create_public_threads:
             raise ValueError("テキストチャンネルでBotに公開スレッドの作成権限が必要です")
@@ -55,11 +58,12 @@ def validate_feedback_destination(guild, channel, tag_query):
     return ChannelSetting(channel.id, tag_id)
 
 
-def _feedback_message_parts(content):
-    while len(content) > 2000:
-        end = content.rfind("\n", 0, 2001)
+def _feedback_roster_parts(content):
+    limit = 4096  # Discord embed description limit.
+    while len(content) > limit:
+        end = content.rfind("\n", 0, limit + 1)
         if end <= 0:
-            end = 2000
+            end = limit
         yield content[:end]
         content = content[end:].lstrip("\n")
     if content:
@@ -90,26 +94,27 @@ async def post_party_feedback(guild, event):
             failures.append(f"パーティ{party.number}（感想の投稿先とパーティスレッドの親チャンネルが同じです）")
             continue
         title = feedback_thread_title(event, party.number)
-        content = (f"[パーティスレッド]({party.thread.jump_url})\n"
-                   "周回の感想を、このスレッドに投稿してください。\n"
-                   "周回数の登録・修正は `/f-rounds count:周回数` を使用してください。\n\n"
-                   f"## 終了時のパーティ編成\n{party.getPartyMessage(roles)}")
-        messages = _feedback_message_parts(content)
-        first_message = next(messages)
+        guide = (f"[パーティスレッド]({party.thread.jump_url})\n"
+                 "周回の感想を、このスレッドに投稿してください。\n"
+                 "周回数の登録・修正は `/f-rounds count:周回数` を使用してください。")
+        roster = f"## 終了時のパーティ編成\n{party.getPartyMessage(roles)}"
+        parts = _feedback_roster_parts(roster)
+        first_message = message_box(next(parts), event=event)
         try:
             if forum:
-                thread = await channel.create_thread(name=title, content=first_message, applied_tags=[tag] if tag else [],
-                                                     allowed_mentions=mentions)
+                thread = await channel.create_thread(name=title, **first_message,
+                                                     applied_tags=[tag] if tag else [], allowed_mentions=mentions)
             else:
                 starter = await channel.send(f"**{markdownEsc(title)}**", allowed_mentions=mentions)
                 thread = await starter.create_thread(name=title)
             event.feedback_threads[thread.id] = party.number
             event.checkpoint()
             if not forum:
-                await thread.send(first_message, allowed_mentions=mentions)
+                await thread.send(**first_message, allowed_mentions=mentions)
+            for part in parts:
+                await thread.send(**message_box(part, event=event), allowed_mentions=mentions)
+            await thread.send(guide, allowed_mentions=mentions)
             await party.thread.send(f"[周回の感想スレッド]({thread.jump_url})", allowed_mentions=mentions)
-            for message in messages:
-                await thread.send(message, allowed_mentions=mentions)
         except discord.HTTPException as error:
             failures.append(f"パーティ{party.number}（{error}）")
     if failures:
