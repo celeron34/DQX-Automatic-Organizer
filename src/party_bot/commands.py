@@ -16,7 +16,7 @@ from .services.settings import (PARTY_CHANNEL_SETTINGS, RECRUITMENT_EMOJIS, RECR
                                 RECRUITMENT_SETTINGS, ChannelSetting, force_label)
 from .services.formation_templates import FormationTemplate
 from .ui.setup import EventSetupView, AutoSetupView
-from .ui.views import RebootView
+from .ui.views import EventListView, RebootView
 from .support_utils import markdownEsc
 
 
@@ -599,39 +599,12 @@ def register_slash_commands(client, app):
             return
         items = sorted((event for event in state.events if event.persistent
                         and (include_finished or not event.completed)), key=lambda event: (event.starts_at, event.event_id))
-        page_size = 2
-        pages = max(1, (len(items) + page_size - 1) // page_size)
-        if not 1 <= page <= pages:
-            await event_error(ctx, f"ページは1〜{pages}を指定してください")
+        try:
+            view = EventListView(state, items, page)
+        except ValueError as error:
+            await event_error(ctx, error)
             return
-        embeds = []
-        for event in items[(page - 1) * page_size:page * page_size]:
-            lines = [f"イベント {page}/{pages}ページ（日本時間）"] if not embeds else []
-            status = ("取消済み" if event.cancelled else "終了" if event.completed else
-                      "停止中" if event.failed_phase else "進行中" if event.is_live else "予定")
-            channel_id = (getattr(event.created_channel, "id", None)
-                          or event.definition.channel_id
-                          or getattr(getattr(event.recruiting_message, "channel", None), "id", None)
-                          or state.PARTY_CH.id)
-            kind = "自動" if event.scheduled else "手動"
-            lines.append(f"`{event.event_id[:8]}` {event.title} [{kind}・{status}]\n"
-                         f"{event.starts_at:%Y-%m-%d %H:%M} 〜 {event.ends_at:%Y-%m-%d %H:%M} / <#{channel_id}>")
-            reminder = (f"{event.remind_at:%m/%d %H:%M}（{event.definition.remind_before}分前）"
-                        if event.remind_at else "なし")
-            lines.append(f"募集 {event.recruit_at:%m/%d %H:%M}（{event.definition.recruit_before}分前） / "
-                         f"編成 {event.formation_at:%m/%d %H:%M}（{event.definition.formation_before}分前） / 通知 {reminder} / 終了 {event.definition.end_after}分後")
-            feedback = "作成する" if event.definition.create_feedback_threads else "作成しない"
-            lines.append(f"小規模パーティ定員: {event.definition.light_party_limit}人 / 報告スレッド: {feedback}")
-            try:
-                formation = event.roles(state)
-                lines.append("編成: " + ", ".join(f"{info.name}×{info.count}" for info in formation.values())[:250])
-            except ValueError:
-                lines.append("編成: 設定したロールが見つかりません")
-            if event.error:
-                lines.append(f"理由: {event.error[:150]}")
-            embeds.extend(message_box("\n".join(lines), event=event)["embeds"])
-        await ctx.respond(content=None, embeds=embeds or message_box("イベントはありません")["embeds"], ephemeral=True,
-                          allowed_mentions=discord.AllowedMentions.none())
+        await ctx.respond(**view.payload(), ephemeral=True)
 
     @client.slash_command(name="f-event-edit", description="募集開始前のイベントを編集して保存")
     @discord.default_permissions(manage_guild=True)

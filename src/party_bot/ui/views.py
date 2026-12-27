@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from asyncio import Lock
 from dataclasses import dataclass
 from datetime import datetime as dt
 from typing import Any, Awaitable, Callable
@@ -299,6 +300,82 @@ class RecruitView(EventView):
         log = now_jst().strftime('[%y-%m-%d %H:%M]') + f' {marker} {interaction.user.display_name}\n現在の参加者:'
         log += ''.join(f' {member.display_name}' for member in event.recruiting_members)
         await self.context.guild.RECRUIT_LOG_CH.send(log)
+
+
+class EventListView(discord.ui.View):
+    PAGE_SIZE = 2
+
+    def __init__(self, state, events, page):
+        self.pages = max(1, (len(events) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
+        if not 1 <= page <= self.pages:
+            raise ValueError(f'ページは1〜{self.pages}を指定してください')
+        super().__init__(disable_on_timeout=True)
+        self.state = state
+        self.events = events
+        self._page_lock = Lock()
+        self._set_page(page)
+
+    def _set_page(self, page):
+        self.page = page
+        self.previous_page.disabled = page == 1
+        self.page_number.label = f'{page}/{self.pages}'
+        self.next_page.disabled = page == self.pages
+
+    def payload(self):
+        embeds = []
+        start = (self.page - 1) * self.PAGE_SIZE
+        for event in self.events[start:start + self.PAGE_SIZE]:
+            status = ("取消済み" if event.cancelled else "終了" if event.completed else
+                      "停止中" if event.failed_phase else "進行中" if event.is_live else "予定")
+            channel_id = (getattr(event.created_channel, "id", None)
+                          or event.definition.channel_id
+                          or getattr(getattr(event.recruiting_message, "channel", None), "id", None)
+                          or self.state.PARTY_CH.id)
+            kind = "自動" if event.scheduled else "手動"
+            lines = [f"`{event.event_id[:8]}` {event.title} [{kind}・{status}]\n"
+                     f"{event.starts_at:%Y-%m-%d %H:%M} 〜 {event.ends_at:%Y-%m-%d %H:%M}（日本時間） / <#{channel_id}>"]
+            reminder = (f"{event.remind_at:%m/%d %H:%M}（{event.definition.remind_before}分前）"
+                        if event.remind_at else "なし")
+            lines.append(f"募集 {event.recruit_at:%m/%d %H:%M}（{event.definition.recruit_before}分前） / "
+                         f"編成 {event.formation_at:%m/%d %H:%M}（{event.definition.formation_before}分前） / 通知 {reminder} / 終了 {event.definition.end_after}分後")
+            feedback = "作成する" if event.definition.create_feedback_threads else "作成しない"
+            lines.append(f"小規模パーティ定員: {event.definition.light_party_limit}人 / 報告スレッド: {feedback}")
+            try:
+                formation = event.roles(self.state)
+                lines.append("編成: " + ", ".join(f"{info.name}×{info.count}" for info in formation.values())[:250])
+            except ValueError:
+                lines.append("編成: 設定したロールが見つかりません")
+            if event.error:
+                lines.append(f"理由: {event.error[:150]}")
+            embeds.extend(message_box("\n".join(lines), event=event)["embeds"])
+        return dict(embeds=embeds or message_box("イベントはありません")["embeds"],
+                    view=self, allowed_mentions=discord.AllowedMentions.none())
+
+    async def _move_page(self, interaction, offset):
+        async with self._page_lock:
+            previous = self.page
+            page = previous + offset
+            if not 1 <= page <= self.pages:
+                await interaction.response.defer()
+                return
+            self._set_page(page)
+            try:
+                await interaction.response.edit_message(**self.payload())
+            except Exception:
+                self._set_page(previous)
+                raise
+
+    @discord.ui.button(label='<', style=discord.ButtonStyle.primary, row=0)
+    async def previous_page(self, button, interaction):
+        await self._move_page(interaction, -1)
+
+    @discord.ui.button(label='1/1', style=discord.ButtonStyle.gray, disabled=True, row=0)
+    async def page_number(self, button, interaction):
+        pass
+
+    @discord.ui.button(label='>', style=discord.ButtonStyle.primary, row=0)
+    async def next_page(self, button, interaction):
+        await self._move_page(interaction, 1)
 
 
 class RebootView(discord.ui.View):

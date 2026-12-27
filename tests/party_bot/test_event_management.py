@@ -858,14 +858,56 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved['123'][0]['recruiting_members'], [100])
         self.assertIn('999', saved)
 
-    async def test_list_paginates_and_event_commands_accept_discord_role_override(self):
-        for _ in range(4):
-            await self.create()
+    async def test_event_list_buttons_change_pages_and_keep_finished_filter(self):
+        events = sorted([await self.create() for _ in range(5)], key=lambda event: event.event_id)
         listing, ctx = await self.command('f-events')
+        events[-1].completed = True
+        await listing.callback(ctx)
+        initial = ctx.respond.await_args
+        self.assertTrue(initial.kwargs['ephemeral'])
+        self.assertEqual(initial.kwargs['view'].page_number.label, '1/2')
+
+        await listing.callback(ctx, page=2, include_finished=True)
+        initial = ctx.respond.await_args
+        view = initial.kwargs['view']
+        row, = view.to_components()
+        self.assertEqual([button['label'] for button in row['components']], ['<', '2/3', '>'])
+        self.assertEqual([button.disabled for button in view.children], [False, True, False])
+        self.assertEqual(len(initial.kwargs['embeds']), 2)
+        self.assertIn(events[2].event_id[:8], message_text(initial))
+
+        response = SimpleNamespace(edit_message=AsyncMock())
+        interaction = SimpleNamespace(response=response)
+        await view.next_page.callback(interaction)
+        last_page = response.edit_message.await_args
+        self.assertIs(last_page.kwargs['view'], view)
+        self.assertEqual(view.page_number.label, '3/3')
+        self.assertEqual([button.disabled for button in view.children], [False, True, True])
+        self.assertEqual(len(last_page.kwargs['embeds']), 1)
+        self.assertIn(events[4].event_id[:8], message_text(last_page))
+
+        await view.previous_page.callback(interaction)
+        self.assertEqual(view.page_number.label, '2/3')
+        self.assertEqual(message_text(response.edit_message.await_args), message_text(initial))
+        await view.previous_page.callback(interaction)
+        self.assertEqual(view.page_number.label, '1/3')
+        self.assertEqual([button.disabled for button in view.children], [True, True, False])
+        self.assertIn(events[0].event_id[:8], message_text(response.edit_message.await_args))
+
+    async def test_event_list_handles_empty_results_and_invalid_page(self):
+        listing, ctx = await self.command('f-events')
+        await listing.callback(ctx)
+        initial = ctx.respond.await_args
+        view = initial.kwargs['view']
+        self.assertEqual(view.page_number.label, '1/1')
+        self.assertTrue(all(button.disabled for button in view.children))
+        self.assertIn('イベントはありません', message_text(initial))
+
         await listing.callback(ctx, page=2)
-        self.assertIn('2/2', message_text(ctx.respond.call_args))
-        self.assertLessEqual(len(message_text(ctx.respond.call_args)), 2000)
-        event = self.app.states[123].events[0]
+        self.assertEqual(message_text(ctx.respond.await_args), 'ページは1〜1を指定してください')
+
+    async def test_event_commands_accept_discord_role_override(self):
+        event = await self.create()
         for name, kwargs in [('f-events', {}), ('f-event-edit', {'event_id': event.event_id, 'title': '不可'}),
                              ('f-event-role', {'event_id': event.event_id, 'role': self.roles[10], 'count': 2}),
                              ('f-event-cancel', {'event_id': event.event_id})]:
