@@ -426,7 +426,7 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         jst = timezone(timedelta(hours=9))
         self.guild.create_scheduled_event.assert_awaited_once_with(
             name='防衛軍周回', start_time=datetime(2030, 1, 2, 0, 15, tzinfo=jst),
-            end_time=datetime(2030, 1, 2, 1, 15, tzinfo=jst), location='ドラゴンクエストX',
+            end_time=datetime(2030, 1, 2, 1, 15, tzinfo=jst), location='https://discord.com/channels/123/1',
             description=(
                 '日時\n'
                 '募集開始: 2030-01-01 23:45\n'

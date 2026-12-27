@@ -400,9 +400,11 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         scheduler = self.app.schedulers[123]
         await scheduler.discord_events._task
         fields = self.guild.create_scheduled_event.await_args.kwargs
+        self.assertEqual(fields['location'], 'https://discord.com/channels/123/9')
         self.assertNotIn('募集投稿:', fields['description'])
         remote = SimpleNamespace(id=1234, creator_id=self.guild.me.id, edit=AsyncMock(),
                                  status=discord.ScheduledEventStatus.scheduled, **fields)
+        remote.location = discord.ScheduledEventLocation(state=None, value=fields['location'])
         self.guild.fetch_scheduled_events.return_value = [remote]
         message = self.channels[9].send.return_value = self.message(55)
         message.jump_url = 'https://discord.com/channels/123/9/55'
@@ -442,9 +444,18 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
     async def test_category_creates_channel_and_restores_destination_for_reminder_and_formation(self):
         category = self.category()
         event = await self.create(channel=category, recruitment_text='募集 {count}人', remind_before=15)
+        scheduler = self.app.schedulers[123]
+        await scheduler.discord_events._task
+        fields = self.guild.create_scheduled_event.await_args.kwargs
+        self.assertEqual(fields['location'], 'https://discord.com/channels/123/20')
+        remote = SimpleNamespace(id=1234, creator_id=self.guild.me.id,
+                                 status=discord.ScheduledEventStatus.scheduled, **fields)
+        remote.edit = AsyncMock(side_effect=lambda **changes: vars(remote).update(changes))
+        self.guild.fetch_scheduled_events.return_value = [remote]
         self.channels[9].send.return_value = self.message(55)
-        runtime = self.app.schedulers[123].runtime
-        await advance_event(runtime, event, event.recruit_at)
+        await advance_event(scheduler.runtime, event, event.recruit_at)
+        self.assertTrue((await scheduler.discord_events.force_sync()).complete)
+        self.assertEqual(remote.location, 'https://discord.com/channels/123/9')
         self.assertIsNone(event.error)
         category.create_text_channel.assert_awaited_once_with(
             name='周回-20300102-2100', reason=f'募集イベント {event.event_id}')
@@ -756,7 +767,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.guild.create_scheduled_event.await_count, 2)
         self.guild.create_scheduled_event.assert_awaited_with(**fields)
 
-    async def test_discord_sync_updates_legacy_active_event_description(self):
+    async def test_discord_sync_updates_legacy_active_event_description_and_location(self):
         event = await self.create()
         sync = self.app.schedulers[123].discord_events
         await sync._task
@@ -765,11 +776,12 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
                                  status=discord.ScheduledEventStatus.active, **fields)
         remote.start_time -= timedelta(minutes=10)
         remote.description = f'DQX募集ID: {event.event_id}'
+        remote.location = discord.ScheduledEventLocation(state=None, value='ドラゴンクエストX')
         self.guild.fetch_scheduled_events.return_value = [remote]
 
         self.assertTrue((await sync.force_sync()).complete)
 
-        remote.edit.assert_awaited_once_with(description=fields['description'])
+        remote.edit.assert_awaited_once_with(description=fields['description'], location=fields['location'])
         self.guild.create_scheduled_event.assert_awaited_once()
 
     async def test_forced_discord_sync_enrolls_only_future_legacy_events(self):

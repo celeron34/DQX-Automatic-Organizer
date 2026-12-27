@@ -60,6 +60,17 @@ def _event_description(event, state):
     return "\n\n".join(sections)
 
 
+def _channel_location(guild_id, channel_id):
+    if channel_id is not None:
+        return f"https://discord.com/channels/{guild_id}/{channel_id}"
+
+
+def _event_location(event, guild_id):
+    channel = event.created_channel or getattr(event.recruiting_message, "channel", None)
+    channel_id = channel.id if channel is not None else event.definition.channel_id
+    return _channel_location(guild_id, channel_id)
+
+
 @dataclass
 class DiscordEventSyncResult:
     targets: int
@@ -92,6 +103,7 @@ class DiscordEventSync:
                 "start_time": event.starts_at.replace(tzinfo=JST),
                 "end_time": event.ends_at.replace(tzinfo=JST),
                 "description": _event_description(event, self.state),
+                "location": _event_location(event, self.state.GUILD.id),
             }
             for event in events
             if event.publish_to_discord and not event.completed
@@ -101,7 +113,13 @@ class DiscordEventSync:
         if self._task is not None and not self._task.done():
             return
         now = datetime.now(JST)
-        desired = {event_id: fields for event_id, fields in self._saved.items() if fields["end_time"] > now}
+        setting = self.state.channel_settings.get("party")
+        default_location = _channel_location(self.state.GUILD.id, setting.channel_id if setting else None)
+        desired = {
+            event_id: {**fields, "location": fields["location"] or default_location or "募集チャンネル未設定"}
+            for event_id, fields in self._saved.items()
+            if fields["end_time"] > now
+        }
         if not force and (self._force_waiters or desired == self._applied
                           or (desired == self._last_attempt and monotonic() < self._retry_at)):
             return
@@ -189,8 +207,12 @@ class DiscordEventSync:
                 if remote is not None:
                     editable = fields if remote.status == discord.ScheduledEventStatus.scheduled else {
                         "description": fields["description"],
+                        "location": fields["location"],
                     }
-                    changes = {field: value for field, value in editable.items() if getattr(remote, field) != value}
+                    changes = {
+                        field: value for field, value in editable.items()
+                        if (str(remote.location) if field == "location" else getattr(remote, field)) != value
+                    }
                     if changes:
                         await remote.edit(**changes)
                         result.updated += 1
@@ -198,7 +220,7 @@ class DiscordEventSync:
                     if available_slots <= 0:
                         result.waiting_for_capacity += 1
                         continue
-                    await guild.create_scheduled_event(**fields, location="ドラゴンクエストX")
+                    await guild.create_scheduled_event(**fields)
                     available_slots -= 1
                     result.created += 1
             except discord.Forbidden:
