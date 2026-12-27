@@ -215,10 +215,10 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(title.endswith(f'パーティ{party.number}'))
             roster_post, guide_post = thread.send.await_args_list
             posted = roster_post.kwargs
-            self.assertIsNone(posted['content'])
+            self.assertEqual(posted['content'], '## 終了時のパーティ編成')
             embed, = posted['embeds']
             self.assertEqual(embed.color.value, event.color)
-            self.assertIn('終了時のパーティ編成', embed.description)
+            self.assertNotIn('終了時のパーティ編成', embed.description)
             self.assertIn(f'<@{100 + party.number}>emoji10', embed.description)
             self.assertIn(slot, embed.description)
             self.assertEqual(posted['allowed_mentions'].to_dict()['parse'], [])
@@ -276,7 +276,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         forum_post = destination.create_thread.await_args.kwargs
         self.assertTrue(forum_post['name'].endswith('パーティ1・2（同盟）'))
         self.assertEqual(forum_post['applied_tags'], [tag])
-        self.assertIsNone(forum_post['content'])
+        self.assertEqual(forum_post['content'], '## 終了時のパーティ編成')
         first_embed, = forum_post['embeds']
         self.assertEqual(first_embed.color.value, event.color)
         self.assertEqual(forum_post['allowed_mentions'].to_dict()['parse'], [])
@@ -289,7 +289,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(next_embed.description), 4096)
         roles = event.roles(state)
         self.assertEqual(f'{first_embed.description}\n{next_embed.description}',
-                         f'## 終了時のパーティ編成\n{first.getPartyMessage(roles)}\n\n{second.getPartyMessage(roles)}')
+                         f'{first.getPartyMessage(roles)}\n\n{second.getPartyMessage(roles)}')
         guide, = guide_post.args
         self.assertIn('周回の感想を、このスレッドに投稿してください。', guide)
         self.assertIn('/f-rounds', guide)

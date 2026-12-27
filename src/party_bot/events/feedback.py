@@ -128,9 +128,10 @@ async def post_party_feedback(guild, event):
             links.append(f"[{label}]({party.thread.jump_url})")
         guide = "\n".join([*links, "周回の感想を、このスレッドに投稿してください。",
                            "周回数の登録・修正は `/f-rounds count:周回数` を使用してください。"])
-        roster = "## 終了時のパーティ編成\n" + "\n\n".join(party.getPartyMessage(roles) for party in group)
+        roster = "\n\n".join(party.getPartyMessage(roles) for party in group)
         parts = _feedback_roster_parts(roster)
         first_message = message_box(next(parts), event=event)
+        first_message["content"] = "## 終了時のパーティ編成"
         try:
             if forum:
                 thread = await channel.create_thread(name=title, **first_message,
