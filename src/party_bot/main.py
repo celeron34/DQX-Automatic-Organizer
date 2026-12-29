@@ -24,7 +24,7 @@ from .parties.models import PartyContext, RoleInfo, Participant, Guest, LightPar
 from .scheduler import EventScheduler
 from .services.defense_schedule import getTable, now_jst
 from .services.settings import (PARTY_CHANNEL_SETTINGS, RECRUITMENT_EMOJIS, RECRUITMENT_ROLES,
-                                ChannelSetting, ChannelSettingsStore, RecruitmentSettingsStore,
+                                ChannelSetting, ChannelSettingsStore, FeedbackMessageStore, RecruitmentSettingsStore,
                                 load_selections, save_selections)
 from .services.event_store import EventStore, decode, restore_runtime
 from .services.formation_templates import FormationTemplateStore
@@ -49,6 +49,7 @@ class PartyApplication:
         self.auto_schedule_store = AutoScheduleStore(self.data_dir / "auto_schedules.json")
         self.force_names = ForceNameStore(self.data_dir / "force_names.json")
         self.channel_settings_store = ChannelSettingsStore(self.data_dir / "channel_settings.json")
+        self.feedback_message_store = FeedbackMessageStore(self.data_dir / "feedback_messages.json")
         self.recruitment_settings_store = RecruitmentSettingsStore(self.data_dir / "recruitment_settings.json")
         self._restored_guilds = set()
         self._commit_reported = False
@@ -102,6 +103,7 @@ class PartyApplication:
                 state.selected_force_ids = {None if value == 0 else value for value in force_ids}
             # Update configuration in place: live events and their contexts survive.
             state.GUILD = self.client.get_guild(guild_id)
+            state.feedback_message = self.feedback_message_store.get(guild_id)
             channels = info["channels"]
             saved_channels = self.channel_settings_store.get(guild_id)
             for target, (_, attribute) in PARTY_CHANNEL_SETTINGS.items():

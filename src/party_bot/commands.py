@@ -9,10 +9,10 @@ from typing import Union
 import discord
 from bot_common.messages import message_box
 from .events.definition import EventDefinition
-from .events.feedback import feedback_thread_title, validate_feedback_destination
+from .events.feedback import feedback_thread_title, read_feedback_message, validate_feedback_destination
 from .services.auto_schedule import MAX_REFRESH_HOURS
 from .services.defense_schedule import now_jst
-from .services.settings import (PARTY_CHANNEL_SETTINGS, RECRUITMENT_EMOJIS, RECRUITMENT_ROLES,
+from .services.settings import (DEFAULT_FEEDBACK_MESSAGE, PARTY_CHANNEL_SETTINGS, RECRUITMENT_EMOJIS, RECRUITMENT_ROLES,
                                 RECRUITMENT_SETTINGS, ChannelSetting, force_label)
 from .services.formation_templates import FormationTemplate
 from .ui.setup import EventSetupView, AutoSetupView
@@ -563,6 +563,45 @@ def register_slash_commands(client, app):
                 display = str(value)
             lines.append(f"{label}　{display}")
         await ctx.respond("\n".join(lines), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @client.slash_command(name="f-feedback-message", description="報告スレッドの案内文を確認・設定")
+    @discord.default_permissions(administrator=True)
+    async def feedback_message(
+        ctx: discord.ApplicationContext,
+        link: discord.Option(str, description="案内文に使う同じサーバー内の投稿リンク") = None,
+        reset: discord.Option(bool, description="既定の案内文に戻す") = False,
+    ):
+        state = await state_for(ctx)
+        if state is None:
+            return
+        if not ctx.author.guild_permissions.administrator:
+            await event_error(ctx, "報告スレッドの案内文の設定には管理者権限が必要です")
+            return
+        if link is not None and reset:
+            await event_error(ctx, "投稿リンクの指定と既定へのリセットは同時にできません")
+            return
+
+        text = None
+        if link is not None:
+            await ctx.defer(ephemeral=True)
+            try:
+                text = await read_feedback_message(state.GUILD, link)
+            except ValueError as error:
+                await event_error(ctx, error)
+                return
+
+        status = "現在の報告スレッドの案内文"
+        if text is not None or reset:
+            try:
+                app.feedback_message_store.save(state.GUILD.id, text)
+            except (OSError, ValueError):
+                logging.exception("Could not save feedback message")
+                await event_error(ctx, "報告スレッドの案内文を保存できませんでした")
+                return
+            state.feedback_message = text if text is not None else DEFAULT_FEEDBACK_MESSAGE
+            status = "案内文を既定に戻しました" if reset else "案内文を保存しました"
+        await ctx.respond(**message_box(f"{status}\n{state.feedback_message}"), ephemeral=True,
+                          allowed_mentions=discord.AllowedMentions.none())
 
     @client.slash_command(name="f-rounds", description="感想スレッドのタイトルに周回数を登録・修正")
     async def rounds(ctx: discord.ApplicationContext,

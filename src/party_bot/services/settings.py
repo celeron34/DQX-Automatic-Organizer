@@ -12,6 +12,9 @@ PARTY_CHANNEL_SETTINGS = {
     "party-feedback": ("感想", None),
 }
 
+DEFAULT_FEEDBACK_MESSAGE = "周回の感想を、このスレッドに投稿してください。"
+MAX_FEEDBACK_MESSAGE_LENGTH = 4000
+
 RECRUITMENT_ROLES = {
     "member": ("参加ロール", "MEMBER_ROLE"),
     "priority": ("参加優先ロール", "PRIORITY_ROLE"),
@@ -92,6 +95,26 @@ class RecruitmentSettingsStore:
     def save(self, guild_id, target, value_id):
         records = self.load()
         records.setdefault(str(guild_id), {})[target] = value_id
+        _write_settings(self.path, records)
+
+
+class FeedbackMessageStore:
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def load(self):
+        return json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
+
+    def get(self, guild_id):
+        return self.load().get(str(guild_id), DEFAULT_FEEDBACK_MESSAGE)
+
+    def save(self, guild_id, text):
+        records = self.load()
+        key = str(guild_id)
+        if text is None:
+            records.pop(key, None)
+        else:
+            records[key] = text
         _write_settings(self.path, records)
 
 

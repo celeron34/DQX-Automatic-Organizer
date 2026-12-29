@@ -28,6 +28,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
                                    'add_reactions', 'create_public_threads', 'send_messages_in_threads')})
         self.client.get_channel = self.channels.get
         self.guild.get_channel = self.channels.get
+        self.guild.get_channel_or_thread = self.channels.get
         self.guild.get_member = lambda uid: SimpleNamespace(id=uid, mention=f'<@{uid}>', display_name=str(uid))
         self.clock = patch('party_bot.commands.now_jst', return_value=self.now)
         self.clock.start()
@@ -169,6 +170,52 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         for target, destination in destinations.items():
             self.assertIs(getattr(state, attributes[target]), destination)
 
+    async def test_admin_can_import_check_and_reset_feedback_message(self):
+        default = '周回の感想を、このスレッドに投稿してください。'
+        link = 'https://discord.com/channels/123/11/21'
+        custom = '**お疲れさまでした！**\n気づいたことを書いてください。'
+        source = Mock(spec=discord.Thread, fetch_message=AsyncMock(return_value=SimpleNamespace(content=custom)))
+        self.guild.fetch_channel = AsyncMock(return_value=source)
+        command, ctx = await self.command('f-feedback-message')
+        self.assertTrue(command.default_member_permissions.administrator)
+        ctx.author.guild_permissions = discord.Permissions(manage_guild=True)
+        await command.callback(ctx, link=link)
+        self.assertIn('管理者権限', message_text(ctx.respond.await_args))
+        self.assertFalse(self.app.feedback_message_store.path.exists())
+        self.guild.fetch_channel.assert_not_awaited()
+
+        ctx.author.guild_permissions = discord.Permissions(administrator=True)
+        await command.callback(ctx)
+        self.assertIn(default, message_text(ctx.respond.await_args))
+        await command.callback(ctx, link=f'<{link}>')
+        self.assertIn(custom, message_text(ctx.respond.await_args))
+        self.assertTrue(ctx.respond.await_args.kwargs['ephemeral'])
+        self.guild.fetch_channel.assert_awaited_once_with(11)
+        source.fetch_message.assert_awaited_once_with(21)
+        self.assertEqual(self.app.states[123].feedback_message, custom)
+        self.assertEqual(self.app.feedback_message_store.get(456), default)
+        invalid = ({'link': 'https://example.com/channels/123/11/21'},
+                   {'link': 'https://discord.com/channels/456/11/21'}, {'link': link, 'reset': True})
+        for options in invalid:
+            with self.subTest(options=options):
+                await command.callback(ctx, **options)
+                self.assertEqual(self.app.states[123].feedback_message, custom)
+        self.guild.fetch_channel.assert_awaited_once_with(11)
+        source.fetch_message.return_value.content = ''
+        await command.callback(ctx, link=link)
+        self.assertIn('本文のある投稿', message_text(ctx.respond.await_args))
+        self.assertEqual(self.app.states[123].feedback_message, custom)
+
+        await self.restart()
+        command, ctx = await self.command('f-feedback-message')
+        ctx.author.guild_permissions = discord.Permissions(administrator=True)
+        await command.callback(ctx)
+        self.assertIn(custom, message_text(ctx.respond.await_args))
+        await command.callback(ctx, reset=True)
+        self.assertIn(default, message_text(ctx.respond.await_args))
+        await self.restart()
+        self.assertEqual(self.app.states[123].feedback_message, default)
+
     async def test_text_feedback_links_each_party_and_rounds_work_after_restart(self):
         config = json.loads(self.config.read_text(encoding='utf-8'))
         config[0]['channels']['party-feedback'] = 9
@@ -188,6 +235,12 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         command, ctx = await self.command('f-channels')
         ctx.author.guild_permissions = discord.Permissions(administrator=True)
         await command.callback(ctx, target='party-feedback', channel=destination)
+        command, ctx = await self.command('f-feedback-message')
+        ctx.author.guild_permissions = discord.Permissions(administrator=True)
+        custom_guide = '**お疲れさまでした！** @everyone\n'.ljust(4000, '感')
+        self.channels[12] = Mock(spec=discord.TextChannel, guild=self.guild,
+                                 fetch_message=AsyncMock(return_value=SimpleNamespace(content=custom_guide)))
+        await command.callback(ctx, link='https://discord.com/channels/123/12/22')
         event.definition.title = '防' * 100
         state = self.app.states[123]
         context = self.app.party_context(state, event)
@@ -222,10 +275,11 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f'<@{100 + party.number}>emoji10', embed.description)
             self.assertIn(slot, embed.description)
             self.assertEqual(posted['allowed_mentions'].to_dict()['parse'], [])
-            guide, = guide_post.args
-            self.assertIn(party.thread.jump_url, guide)
-            self.assertIn('周回の感想を、このスレッドに投稿してください。', guide)
+            self.assertIn(party.thread.jump_url, guide_post.kwargs['content'])
+            guide = message_text(guide_post)
+            self.assertTrue(guide.startswith(custom_guide + '\n'))
             self.assertIn('/f-rounds', guide)
+            self.assertEqual(guide_post.kwargs['allowed_mentions'].to_dict()['parse'], [])
             self.assertIn(thread.jump_url, party.thread.send.await_args.args[0])
 
         restored, = await self.restart()

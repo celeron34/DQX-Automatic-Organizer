@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from party_bot.parties.models import RoleInfo
 from party_bot.events.definition import EventDefinition, EventInstance
-from party_bot.services.settings import PARTY_CHANNEL_SETTINGS, RECRUITMENT_SETTINGS, force_label
+from party_bot.services.settings import DEFAULT_FEEDBACK_MESSAGE, PARTY_CHANNEL_SETTINGS, RECRUITMENT_SETTINGS, force_label
 
 
 class Guild:
@@ -18,6 +18,7 @@ class Guild:
         self.RECRUIT_LOG_CH:discord.TextChannel = None # 募集ログチャンネル
         self.channel_settings = {}
         self.recruitment_settings = {}
+        self.feedback_message = DEFAULT_FEEDBACK_MESSAGE
         self.recruitingMessageDirectory = f"guilds/{guild}/recruitingMessage"
 
         self.selected_force_ids: set[int | None] = set()

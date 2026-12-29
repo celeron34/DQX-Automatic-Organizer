@@ -1,11 +1,36 @@
 """Discord feedback threads created when a party event ends."""
 
+import re
+
 import discord
 
 from bot_common.messages import message_box
 from ..parties.models import LightParty
-from ..services.settings import ChannelSetting
+from ..services.settings import MAX_FEEDBACK_MESSAGE_LENGTH, ChannelSetting
 from ..support_utils import markdownEsc
+
+
+async def read_feedback_message(guild, link):
+    match = re.fullmatch(
+        r"https://(?:(?:www|ptb|canary)\.)?discord(?:app)?\.com/channels/"
+        r"([0-9]{1,20})/([0-9]{1,20})/([0-9]{1,20})/?",
+        link.strip().removeprefix("<").removesuffix(">"),
+    )
+    if match is None or int(match[1]) != guild.id:
+        raise ValueError("同じサーバー内のDiscord投稿リンクを指定してください")
+    channel_id, message_id = int(match[2]), int(match[3])
+    try:
+        channel = guild.get_channel_or_thread(channel_id) or await guild.fetch_channel(channel_id)
+        if not isinstance(channel, discord.abc.Messageable):
+            raise ValueError("メッセージの投稿リンクを指定してください")
+        message = await channel.fetch_message(message_id)
+    except (discord.HTTPException, discord.InvalidData) as error:
+        raise ValueError("投稿を読み込めませんでした。リンクとBotの閲覧・履歴閲覧権限を確認してください") from error
+    if not message.content.strip():
+        raise ValueError("本文のある投稿を指定してください")
+    if len(message.content) > MAX_FEEDBACK_MESSAGE_LENGTH:
+        raise ValueError(f"案内文に使う投稿の本文は{MAX_FEEDBACK_MESSAGE_LENGTH}文字以内にしてください")
+    return message.content
 
 
 def _feedback_party_name(party_numbers):
@@ -111,6 +136,7 @@ async def post_party_feedback(guild, event):
 
     failures = []
     mentions = discord.AllowedMentions.none()
+    feedback_message = guild.feedback_message
     for group in _feedback_groups(parties):
         linked_parties = [party for party in group if party.thread is not None]
         if not linked_parties:
@@ -126,8 +152,9 @@ async def post_party_feedback(guild, event):
         for party in linked_parties:
             label = f"パーティ{party.number}のスレッド" if allied else "パーティスレッド"
             links.append(f"[{label}]({party.thread.jump_url})")
-        guide = "\n".join([*links, "周回の感想を、このスレッドに投稿してください。",
-                           "周回数の登録・修正は `/f-rounds count:周回数` を使用してください。"])
+        links_text = "\n".join(links)
+        guide = f"{feedback_message}\n周回数の登録・修正は `/f-rounds count:周回数` を使用してください。"
+        guide_text = f"{links_text}\n{guide}"
         roster = "\n\n".join(party.getPartyMessage(roles) for party in group)
         parts = _feedback_roster_parts(roster)
         first_message = message_box(next(parts), event=event)
@@ -145,7 +172,12 @@ async def post_party_feedback(guild, event):
                 await thread.send(**first_message, allowed_mentions=mentions)
             for part in parts:
                 await thread.send(**message_box(part, event=event), allowed_mentions=mentions)
-            await thread.send(guide, allowed_mentions=mentions)
+            if len(guide_text) <= 2000:
+                await thread.send(guide_text, allowed_mentions=mentions)
+            else:
+                guide_message = message_box(guide, event=event)
+                guide_message["content"] = links_text
+                await thread.send(**guide_message, allowed_mentions=mentions)
         except discord.HTTPException as error:
             failures.append(f"{party_name}（{error}）")
             continue
