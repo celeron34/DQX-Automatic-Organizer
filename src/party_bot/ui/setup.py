@@ -76,10 +76,11 @@ class SetupView(discord.ui.View):
 
 
 class EventSetupView(SetupView):
-    def __init__(self, app, state, user_id, definition, validate, save, *, event=None):
+    def __init__(self, app, state, user_id, definition, validate, save, *, event=None, authorize=None):
         super().__init__(user_id, state.GUILD.id)
         self.app, self.state, self.definition = app, state, replace(definition, formation=dict(definition.formation or {}))
         self.validate, self.save = validate, save
+        self.authorize = authorize
         self.color = event.color if event is not None else DEFAULT_COLOR
         self.template_page = 0
         self._template_select = discord.ui.Select(placeholder='編成テンプレートを選ぶ', row=1)
@@ -95,6 +96,11 @@ class EventSetupView(SetupView):
         roles.callback = self.choose_role
         self.add_item(roles)
         self._roles = roles
+
+    async def interaction_check(self, interaction):
+        return await super().interaction_check(interaction) and (
+            self.authorize is None or await self.authorize(interaction)
+        )
 
     def update_templates(self):
         names = self.app.formation_templates.names(self.guild_id)

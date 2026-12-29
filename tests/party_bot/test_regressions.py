@@ -7,7 +7,9 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import discord
 
+from tests import message_text
 from . import test_event_management
+from .test_event_management import select_setting, settings_interaction
 from party_bot.events.definition import EventPhase
 from party_bot.events.party_event import advance_event
 from party_bot.parties.models import SpeedParty
@@ -16,6 +18,7 @@ from party_bot.ui.views import EventView
 
 class RegressionTests(unittest.IsolatedAsyncioTestCase):
     command = test_event_management.EventManagementTests.command
+    admin_settings = test_event_management.EventManagementTests.admin_settings
     create = test_event_management.EventManagementTests.create
     restart = test_event_management.EventManagementTests.restart
     message = test_event_management.EventManagementTests.message
@@ -77,16 +80,13 @@ class RegressionTests(unittest.IsolatedAsyncioTestCase):
         await advance_event(self.app.schedulers[123].runtime, event, event.recruit_at)
         message.add_reaction.assert_awaited_once_with(original_emoji)
 
-        command, ctx = await self.command('f-recruit-settings')
-        ctx.author.guild_permissions = discord.Permissions(administrator=True)
-        emoji_field = next(option for option in command.options if option.name == 'emoji')
-        choices = await emoji_field.autocomplete(SimpleNamespace(
-            interaction=SimpleNamespace(guild=self.guild, user=ctx.author),
-            options={'target': 'recruiting'}, value='new'))
-        self.assertEqual([(choice.name, choice.value) for choice in choices], [('join_new', str(new_emoji.id))])
-        await command.callback(ctx, target='recruiting', emoji=str(new_emoji))
+        view, user = await self.admin_settings()
+        interaction = settings_interaction(self.guild, user)
+        await select_setting(view, interaction, 'recruiting')
+        self.assertIn(('join_new', str(new_emoji.id)), [(option.label, option.value) for option in view.children[1].options])
+        await select_setting(view, interaction, str(new_emoji.id), index=1)
         self.assertEqual(self.app.states[123].RECRUITING_EMOJI, new_emoji)
-        self.assertIn(str(new_emoji), ctx.respond.await_args.args[0])
+        self.assertIn(str(new_emoji), message_text(interaction.response.edit_message.await_args))
 
         self.channels[1].fetch_message.return_value = message
         message.reactions = [SimpleNamespace(emoji=original_emoji, me=True, count=2)]

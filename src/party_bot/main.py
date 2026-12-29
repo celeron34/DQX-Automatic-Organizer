@@ -13,9 +13,12 @@ import sys
 import discord
 from discord.ext import tasks
 from bot_common.commands import CommandSyncBot
-from bot_common.permissions import install_command_roles
+from bot_common.permissions import CommandRoleStore, install_command_roles
 
-from .commands import register_slash_commands
+from .commands import (
+    AUTO_SCHEDULE_ROLE_KEYS, BOT_ROLE_KEYS, EVENT_ROLE_KEYS, EXPORT_ROLE_KEYS, TEMPLATE_ROLE_KEYS,
+    register_slash_commands,
+)
 from .events.party_event import EventRuntime
 from .events.definition import EventPhase, EventDefinition
 from .guild import Guild
@@ -43,6 +46,10 @@ class PartyApplication:
         self.client = client
         self.config = Path(config)
         self.data_dir = Path(data_dir)
+        self.command_roles = CommandRoleStore(
+            self.data_dir / 'party_command_roles.json',
+            storage_keys={**AUTO_SCHEDULE_ROLE_KEYS, **BOT_ROLE_KEYS, **EVENT_ROLE_KEYS, **EXPORT_ROLE_KEYS, **TEMPLATE_ROLE_KEYS},
+        )
         self.selections_path = Path(selections)
         self.event_store = EventStore(events or self.data_dir / "events.json")
         self.formation_templates = FormationTemplateStore(self.data_dir / "formation_templates.json")
@@ -408,8 +415,9 @@ def create_bot(**options):
     client.command_guild_ids = lambda: [info['guildID'] for info in json.loads(app.config.read_text(encoding='utf-8'))]
     for handler in (app.on_ready, app.on_raw_reaction_add, app.on_raw_reaction_remove):
         client.event(handler)
-    register_slash_commands(client, app)
-    install_command_roles(client, path=app.data_dir / 'party_command_roles.json', name='f-command-role')
+    admin_group = register_slash_commands(client, app)
+    install_command_roles(client, store=app.command_roles, name='command-role', group=admin_group,
+                          administrator_only=(admin_group.name,))
     return client
 
 

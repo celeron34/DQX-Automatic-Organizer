@@ -12,7 +12,7 @@ import sys
 
 import discord
 from bot_common.commands import CommandSyncBot
-from bot_common.permissions import install_command_roles
+from bot_common.permissions import CommandRoleStore, install_command_roles
 from bot_common.messages import message_box
 
 from .commands import register_commands
@@ -127,7 +127,8 @@ def create_bot(config_path='IDs.json', *, guild_configs=None, cli_args=()):
     bot.add_listener(application.on_ready, 'on_ready')
     bot.add_listener(application.on_raw_message_delete, 'on_raw_message_delete')
     register_commands(bot, application)
-    install_command_roles(bot, path=Path(config_path).parent / 'role_command_roles.json', name='role-command-role')
+    install_command_roles(bot, store=CommandRoleStore(Path(config_path).parent / 'role_command_roles.json'),
+                          name='role-command-role')
     return bot
 
 

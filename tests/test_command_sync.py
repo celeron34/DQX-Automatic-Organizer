@@ -3,6 +3,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from discord import Permissions
+
 from bot_common.commands import CommandSyncBot
 from party_bot.main import create_bot as create_party_bot
 from role_bot.main import create_bot as create_role_bot
@@ -14,10 +16,10 @@ class CommandSyncTests(unittest.IsolatedAsyncioTestCase):
         role = create_role_bot(guild_configs=[])
         self.addAsyncCleanup(party.close)
         self.addAsyncCleanup(role.close)
-        for bot, manager in ((party, 'f-command-role'), (role, 'role-command-role')):
+        for bot, admin_commands in ((party, {'f-admin-settings'}), (role, {'role-command-role'})):
             for command in bot.pending_application_commands:
                 with self.subTest(command=command.name):
-                    if command.name == manager:
+                    if command.name in admin_commands:
                         self.assertTrue(command.default_member_permissions.administrator)
                     else:
                         self.assertIsNone(command.default_member_permissions)
@@ -79,7 +81,7 @@ class CommandSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(bot._command_sync_task.cancelled())
         bot.ws.close.assert_awaited_once_with(code=1000)
 
-    async def test_uploads_force_name_definition_and_removes_global_commands(self):
+    async def test_uploads_current_definitions_and_removes_global_commands(self):
         bot = create_party_bot()
         self.addAsyncCleanup(bot.close)
         bot.wait_until_ready = AsyncMock()
@@ -96,11 +98,36 @@ class CommandSyncTests(unittest.IsolatedAsyncioTestCase):
         bot.http.bulk_upsert_guild_commands = AsyncMock(side_effect=upsert)
         await asyncio.wait_for(bot._sync_commands_with_retry(), timeout=2)
         bot.http.bulk_upsert_global_commands.assert_awaited_once_with(None, [])
-        command = next(command for command in uploaded if command['name'] == 'f-force-name')
-        self.assertEqual([(option['name'], option['required']) for option in command['options']],
+        export = next(command for command in uploaded if command['name'] == 'f-export')
+        self.assertEqual([(option['name'], option['type']) for option in export['options']],
+                         [('history', 1), ('names', 1), ('roles', 1)])
+        self.assertFalse(any(command['name'].startswith('f-get-participant-') for command in uploaded))
+        events = next(command for command in uploaded if command['name'] == 'f-events')
+        self.assertEqual([option['name'] for option in events['options']], ['create', 'list', 'edit', 'role', 'cancel'])
+        old_event_commands = {'f-formation', 'f-event-edit', 'f-event-role', 'f-event-cancel'}
+        self.assertFalse(old_event_commands & {command['name'] for command in uploaded})
+        maintenance = next(command for command in uploaded if command['name'] == 'f-bot')
+        self.assertEqual([option['name'] for option in maintenance['options']], ['sync', 'reload', 'restart', 'stop'])
+        old_bot_commands = {'f-discord-event-sync', 'f-fetch', 'f-restart', 'f-stop'}
+        self.assertFalse(old_bot_commands & {command['name'] for command in uploaded})
+        schedule = next(command for command in uploaded if command['name'] == 'f-auto-schedule')
+        self.assertEqual({option['name'] for option in schedule['options']},
+                         {'settings', 'list', 'forces', 'force', 'force-name', 'refresh'})
+        self.assertTrue(all('default_member_permissions' not in option for option in schedule['options']))
+        old_schedule_commands = {'f-forces', 'f-force', 'f-schedule-list', 'f-force-name', 'f-timetable'}
+        self.assertFalse(old_schedule_commands & {command['name'] for command in uploaded})
+        force_name = next(option for option in schedule['options'] if option['name'] == 'force-name')
+        self.assertEqual([(option['name'], option['required']) for option in force_name['options']],
                          [('force_id', False), ('name', False), ('delete', False)])
-        self.assertEqual(command['options'][0]['min_value'], 0)
-        self.assertEqual(command['options'][1]['max_length'], 100)
+        self.assertEqual(force_name['options'][0]['min_value'], 0)
+        self.assertEqual(force_name['options'][1]['max_length'], 100)
+        template = next(command for command in uploaded if command['name'] == 'f-template')
+        self.assertEqual({option['name'] for option in template['options']}, {'list', 'save', 'delete'})
+        self.assertFalse({'f-templates', 'f-template-save', 'f-template-delete'} & {command['name'] for command in uploaded})
+        admin = next(command for command in uploaded if command['name'] == 'f-admin-settings')
+        self.assertEqual([option['name'] for option in admin['options']], ['server', 'command-role'])
+        self.assertEqual(admin['default_member_permissions'], Permissions(administrator=True).value)
+        self.assertFalse(any(command['name'] == 'f-command-role' for command in uploaded))
         self.assertEqual(len(bot.application_commands), len(bot.pending_application_commands))
 
     async def test_role_bot_uses_same_sync_without_party_commands(self):

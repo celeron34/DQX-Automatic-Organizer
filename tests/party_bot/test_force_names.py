@@ -38,7 +38,7 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
     restart = test_event_management.EventManagementTests.restart
 
     async def test_edit_list_delete_and_restart(self):
-        command, ctx = await self.command('f-force-name')
+        command, ctx = await self.command('f-auto-schedule force-name')
         await command.callback(ctx, force_id=3, name='  テスト兵団  ')
         self.assertEqual(self.app.states[123].force_names, {3: 'テスト兵団'})
         await command.callback(ctx)
@@ -46,13 +46,13 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ForceNameStore(self.directory / 'force_names.json').get(999), {})
         await self.restart()
         self.assertEqual(self.app.states[123].force_names, {3: 'テスト兵団'})
-        command, ctx = await self.command('f-force-name')
+        command, ctx = await self.command('f-auto-schedule force-name')
         await command.callback(ctx, force_id=3, delete=True)
         await self.restart()
         self.assertEqual(self.app.states[123].force_names, {})
 
     async def test_schedule_updates_names_and_preserves_instance_identity(self):
-        command, ctx = await self.command('f-force-name')
+        command, ctx = await self.command('f-auto-schedule force-name')
         await command.callback(ctx, force_id=3, name='テスト兵団')
         await command.callback(ctx, force_id=0, name='全兵団カスタム')
         state = self.app.states[123]
@@ -72,7 +72,7 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event.title for event in state.events if event.event_id not in old_ids], ['変更後'])
 
     async def test_name_changes_and_deletion_immediately_update_and_persist_future_instances(self):
-        command, ctx = await self.command('f-force-name')
+        command, ctx = await self.command('f-auto-schedule force-name')
         state = self.app.states[123]
         state.selected_force_ids = {3, None}
         state.sync_schedule([DefenseScheduleEntry(self.now + timedelta(hours=2), 3, False),
@@ -93,7 +93,7 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([event.title for event in self.app.states[123].events], ['兵団ID 3', '全兵団'])
 
     async def test_name_change_preserves_started_finished_edited_and_manual_names(self):
-        command, ctx = await self.command('f-force-name')
+        command, ctx = await self.command('f-auto-schedule force-name')
         state = self.app.states[123]
         state.selected_force_ids = {3}
         entries = [DefenseScheduleEntry(self.now + timedelta(hours=2 + i), 3, False) for i in range(5)]
@@ -114,16 +114,16 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(event.definition, definition)
 
     async def test_name_save_reports_instance_persistence_failure(self):
-        command, ctx = await self.command('f-force-name')
+        command, ctx = await self.command('f-auto-schedule force-name')
         with patch.object(self.app, 'save_events', side_effect=OSError('disk full')):
             with self.assertLogs(level='ERROR'):
                 await command.callback(ctx, force_id=3, name='保存済みの兵団名')
         self.assertEqual(ForceNameStore(self.directory / 'force_names.json').get(123), {3: '保存済みの兵団名'})
         self.assertIn('兵団表示名は保存しましたが', message_text(ctx.respond.call_args))
-        self.assertIn('/f-timetable', message_text(ctx.respond.call_args))
+        self.assertIn('/f-auto-schedule refresh', message_text(ctx.respond.call_args))
 
     async def test_rejects_invalid_input_and_accepts_discord_authorized_non_manager(self):
-        command, ctx = await self.command('f-force-name')
+        command, ctx = await self.command('f-auto-schedule force-name')
         for options in ({'name': '名前'}, {'force_id': -1, 'name': '名前'},
                         {'force_id': 3, 'name': '   '}, {'force_id': 3, 'name': 'a\nb'},
                         {'force_id': 3, 'name': 'a' * 101},
@@ -136,7 +136,7 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((self.directory / 'force_names.json').exists())
 
     async def test_failed_save_keeps_previous_mapping(self):
-        command, ctx = await self.command('f-force-name')
+        command, ctx = await self.command('f-auto-schedule force-name')
         await command.callback(ctx, force_id=3, name='元の名前')
         with patch.object(self.app.force_names, 'save', side_effect=OSError('disk full')):
             with self.assertLogs(level='ERROR'):
@@ -146,16 +146,16 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.states[123].force_names, {3: '元の名前'})
 
     async def test_forces_displays_registered_names(self):
-        command, ctx = await self.command('f-force-name')
+        command, ctx = await self.command('f-auto-schedule force-name')
         await command.callback(ctx, force_id=3, name='テスト兵団')
-        command, ctx = await self.command('f-forces')
+        command, ctx = await self.command('f-auto-schedule forces')
         with patch.object(self.app, 'get_schedule', return_value=[
                 DefenseScheduleEntry(self.now + timedelta(hours=2), 3, False)]):
             await command.callback(ctx)
         self.assertIn('3: テスト兵団', message_text(ctx.respond.call_args))
 
     async def test_schedule_list_shows_all_cached_slots_without_fetching(self):
-        command, ctx = await self.command('f-schedule-list')
+        command, ctx = await self.command('f-auto-schedule list')
         state = self.app.states[123]
         state.force_names = {3: 'テスト兵団', 0: '全兵団カスタム'}
         state.selected_force_ids = {3}
@@ -180,7 +180,7 @@ class ForceNameTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ctx.respond.call_args.kwargs['allowed_mentions'].everyone)
 
     async def test_schedule_list_empty_and_large_cache(self):
-        command, ctx = await self.command('f-schedule-list')
+        command, ctx = await self.command('f-auto-schedule list')
         await command.callback(ctx)
         self.assertIn('取得済みの時刻表はありません', message_text(ctx.respond.call_args))
         ctx.respond.reset_mock()

@@ -11,9 +11,29 @@ from . import test_application
 from party_bot.commands import register_slash_commands
 from party_bot.events.definition import EventDefinition, EventPhase
 from party_bot.events.party_event import advance_event
-from party_bot.main import PartyApplication
+from party_bot.main import PartyApplication, create_bot
 from party_bot.parties.models import Guest, Participant, LightParty, RoleInfo, SpeedParty
 from party_bot.services.defense_schedule import DefenseScheduleEntry
+
+
+def settings_interaction(guild, user):
+    return SimpleNamespace(
+        guild=guild, guild_id=guild.id, user=user,
+        response=SimpleNamespace(edit_message=AsyncMock(), send_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()), edit_original_response=AsyncMock(),
+    )
+
+
+async def select_setting(view, interaction, value, *, index=0):
+    with patch.object(discord.ui.Select, 'values', [value]):
+        await view.children[index].callback(interaction)
+
+
+async def import_feedback(view, interaction, link):
+    await view.children[1].callback(interaction)
+    modal = interaction.response.send_modal.await_args.args[0]
+    with patch.object(discord.ui.InputText, 'value', link):
+        await modal.callback(interaction)
 
 
 class EventManagementTests(unittest.IsolatedAsyncioTestCase):
@@ -40,37 +60,54 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(bot.close)
         register_slash_commands(bot, self.app)
         ctx = SimpleNamespace(guild=self.guild, author=SimpleNamespace(id=777,
-            guild_permissions=SimpleNamespace(manage_guild=True)), respond=AsyncMock(), defer=AsyncMock())
-        return next(c for c in bot.pending_application_commands if c.name == name), ctx
+            guild_permissions=discord.Permissions(manage_guild=True)), respond=AsyncMock(), defer=AsyncMock())
+        parent, _, subcommand = name.partition(' ')
+        command = next(c for c in bot.pending_application_commands if c.name == parent)
+        if subcommand:
+            command = next(c for c in command.subcommands if c.name == subcommand)
+        return command, ctx
 
     async def create(self, **options):
-        command, ctx = await self.command('f-formation')
+        command, ctx = await self.command('f-events create')
         await command.callback(ctx, title='周回', starts_at='2030-01-02 21:00', **options)
         return self.app.states[123].events[-1]
 
-    async def test_recruit_settings_admin_lists_and_changes_roles(self):
-        original_config = self.config.read_text(encoding='utf-8')
-        command, ctx = await self.command('f-recruit-settings')
-        self.assertTrue(command.default_member_permissions.administrator)
-        role = self.roles[40]
-        role.guild = self.guild
-        ctx.author.guild_permissions = discord.Permissions(manage_guild=True)
-        await command.callback(ctx, target='member', role=role)
-        self.assertIn('管理者権限', ctx.respond.await_args.args[0])
-        self.assertFalse(self.app.recruitment_settings_store.path.exists())
-
+    async def admin_settings(self):
+        command, ctx = await self.command('f-admin-settings server')
         ctx.author.guild_permissions = discord.Permissions(administrator=True)
         await command.callback(ctx)
-        current = ctx.respond.await_args.args[0]
-        self.assertIn('<@&20>', current)
-        self.assertIn('参加リアクション絵文字', current)
-        await command.callback(ctx, target='member', role=SimpleNamespace(id=40, guild=SimpleNamespace(id=999)))
-        self.assertIn('同じサーバー', ctx.respond.await_args.args[0])
+        call = ctx.respond.await_args
+        self.assertTrue(call.kwargs['ephemeral'])
+        return call.kwargs['view'], ctx.author
+
+    async def test_recruit_settings_admin_lists_and_changes_roles(self):
+        original_config = self.config.read_text(encoding='utf-8')
+        command, ctx = await self.command('f-admin-settings server')
+        self.assertTrue(command.parent.default_member_permissions.administrator)
+        await command.callback(ctx)
+        self.assertIn('管理者権限', message_text(ctx.respond.await_args))
         self.assertFalse(self.app.recruitment_settings_store.path.exists())
 
-        await command.callback(ctx, target='member', role=role)
+        view, user = await self.admin_settings()
+        current = view.payload()['embeds'][0].description
+        self.assertIn('<@&20>', current)
+        self.assertIn('参加リアクション絵文字', current)
+        interaction = settings_interaction(self.guild, user)
+        await select_setting(view, interaction, 'member')
+        self.assertEqual(view.children[1].type, discord.ComponentType.role_select)
+        for other_user in (SimpleNamespace(id=1, guild_permissions=user.guild_permissions),
+                           SimpleNamespace(id=user.id, guild_permissions=discord.Permissions(manage_guild=True))):
+            denied = settings_interaction(self.guild, other_user)
+            self.assertFalse(await view.interaction_check(denied))
+            self.assertIn('管理者', message_text(denied.response.send_message.await_args))
+        await select_setting(view, interaction, SimpleNamespace(id=999), index=1)
+        self.assertIn('同じサーバー', message_text(interaction.response.send_message.await_args))
+        self.assertFalse(self.app.recruitment_settings_store.path.exists())
+
+        role = self.roles[40]
+        await select_setting(view, interaction, role, index=1)
         self.assertIs(self.app.states[123].MEMBER_ROLE, role)
-        self.assertIn('<@&40>', ctx.respond.await_args.args[0])
+        self.assertIn('<@&40>', message_text(interaction.response.edit_message.await_args))
         await self.restart()
         self.assertIs(self.app.states[123].MEMBER_ROLE, role)
         self.assertIs(self.app.states[123].LIGHT_PARTY_ROLE, self.roles[60])
@@ -85,62 +122,50 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
             spec=discord.ForumChannel, id=11, guild=self.guild, available_tags=[tag],
             get_tag=Mock(return_value=tag), flags=SimpleNamespace(require_tag=True),
             permissions_for=Mock(return_value=discord.Permissions.all()))
-        command, ctx = await self.command('f-channels')
-        target_field, field, tag_field = command.options
-        self.assertEqual(field.channel_types, [discord.ChannelType.text, discord.ChannelType.category, discord.ChannelType.forum])
-        self.assertEqual([choice.value for choice in target_field.choices],
-                         ['party', 'recruit-log', 'party-log', 'develop', 'party-feedback'])
-        self.assertTrue(command.default_member_permissions.administrator)
-
-        ctx.author.guild_permissions = discord.Permissions(manage_guild=True)
-        await command.callback(ctx, target='party-feedback', channel=forum, tag='15')
-        self.assertIn('管理者権限', ctx.respond.await_args.args[0])
-        self.assertFalse(self.app.channel_settings_store.path.exists())
-
-        ctx.author.guild_permissions = discord.Permissions(administrator=True)
-        await command.callback(ctx)
-        self.assertIn('<#9>', ctx.respond.await_args.args[0])
-        await command.callback(ctx, target='party-feedback', channel=forum)
-        self.assertIn('タグ必須', ctx.respond.await_args.args[0])
-        self.assertFalse(self.app.channel_settings_store.path.exists())
-
+        view, user = await self.admin_settings()
+        interaction = settings_interaction(self.guild, user)
+        self.assertIn('<#9>', view.payload()['embeds'][0].description)
         self.app.channel_settings_store.legacy_feedback_path.write_text(
             json.dumps({'123': {'channel_id': 10, 'tag_id': None}}), encoding='utf-8')
         await self.app.fetch()
-        await command.callback(ctx, target='party-feedback')
-        self.assertIn('<#10>', ctx.respond.await_args.args[0])
 
-        choices = await tag_field.autocomplete(SimpleNamespace(
-            interaction=SimpleNamespace(guild=self.guild, user=ctx.author),
-            options={'target': 'party-feedback', 'channel': '11'}, value='周'))
-        self.assertEqual([(choice.name, choice.value) for choice in choices], [('周回', '15')])
-        await command.callback(ctx, target='party-feedback', channel=forum, tag=choices[0].value)
-        self.assertIn('<#11>', ctx.respond.await_args.args[0])
-        self.assertIn('周回」', ctx.respond.await_args.args[0])
+        await select_setting(view, interaction, 'party-feedback')
+        self.assertIn('<#10>', message_text(interaction.response.edit_message.await_args))
+        self.assertEqual(view.children[1].channel_types, [discord.ChannelType.text, discord.ChannelType.forum])
+        await select_setting(view, interaction, forum, index=1)
+        self.assertFalse(self.app.channel_settings_store.path.exists())
+        self.assertEqual(len(view.children), 3)
+        tag_select = view.children[2]
+        self.assertEqual([(option.label, option.value) for option in tag_select.options], [('周回', '15')])
+        await select_setting(view, interaction, '15', index=2)
+        message = message_text(interaction.response.edit_message.await_args)
+        self.assertIn('<#11>', message)
+        self.assertIn('周回」', message)
         self.assertEqual(json.loads(self.config.read_text(encoding='utf-8')), config)
 
         await self.restart()
         state = self.app.states[123]
         setting = state.channel_settings['party-feedback']
         self.assertEqual((setting.channel_id, setting.tag_id), (11, 15))
-        command, ctx = await self.command('f-channels')
-        ctx.author.guild_permissions = discord.Permissions(administrator=True)
+        view, user = await self.admin_settings()
+        interaction = settings_interaction(self.guild, user)
+        await select_setting(view, interaction, 'party-feedback')
         text_channel = self.channels[12] = Mock(
             spec=discord.TextChannel, id=12, guild=self.guild,
             permissions_for=Mock(return_value=discord.Permissions.all()))
         text_channel.permissions_for.return_value.embed_links = False
-        await command.callback(ctx, target='party-feedback', channel=text_channel)
-        self.assertIn('埋め込みリンク', ctx.respond.await_args.args[0])
+        await select_setting(view, interaction, text_channel, index=1)
+        self.assertIn('埋め込みリンク', message_text(interaction.response.send_message.await_args))
         self.assertEqual(state.channel_settings['party-feedback'].channel_id, 11)
         text_channel.permissions_for.return_value.embed_links = True
-        await command.callback(ctx, target='party-feedback', channel=text_channel)
+        await select_setting(view, interaction, text_channel, index=1)
         await self.app.fetch()
         setting = state.channel_settings['party-feedback']
         self.assertEqual((setting.channel_id, setting.tag_id), (12, None))
 
-    async def test_channel_command_updates_default_recruitment_and_log_destinations(self):
-        command, ctx = await self.command('f-channels')
-        ctx.author.guild_permissions = discord.Permissions(administrator=True)
+    async def test_channel_panel_updates_default_recruitment_and_log_destinations(self):
+        view, user = await self.admin_settings()
+        interaction = settings_interaction(self.guild, user)
         category = self.category()
         destinations = {'party': category}
         for channel_id, target in enumerate(('recruit-log', 'party-log', 'develop'), 31):
@@ -148,20 +173,20 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
                 spec=discord.TextChannel, id=channel_id, guild=self.guild,
                 permissions_for=Mock(return_value=discord.Permissions.all()))
 
-        await command.callback(ctx, channel=category)
-        self.assertIn('用途', ctx.respond.await_args.args[0])
-        await command.callback(ctx, target='party-log', channel=category)
-        self.assertIn('テキストチャンネル', ctx.respond.await_args.args[0])
+        await select_setting(view, interaction, 'party-log')
+        self.assertEqual(view.children[1].channel_types, [discord.ChannelType.text])
+        await select_setting(view, interaction, category, index=1)
+        self.assertIn('テキストチャンネル', message_text(interaction.response.send_message.await_args))
         self.assertFalse(self.app.channel_settings_store.path.exists())
 
         state = self.app.states[123]
         attributes = {'party': 'PARTY_CH', 'recruit-log': 'RECRUIT_LOG_CH',
                       'party-log': 'PARTY_LOG', 'develop': 'DEV_CH'}
         for target, destination in destinations.items():
-            await command.callback(ctx, target=target, channel=destination)
+            await select_setting(view, interaction, target)
+            await select_setting(view, interaction, destination, index=1)
             self.assertIs(getattr(state, attributes[target]), destination)
-        await command.callback(ctx)
-        message = ctx.respond.await_args.args[0]
+        message = message_text(interaction.response.edit_message.await_args)
         for destination in destinations.values():
             self.assertIn(f'<#{destination.id}>', message)
 
@@ -176,43 +201,34 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         custom = '**お疲れさまでした！**\n気づいたことを書いてください。'
         source = Mock(spec=discord.Thread, fetch_message=AsyncMock(return_value=SimpleNamespace(content=custom)))
         self.guild.fetch_channel = AsyncMock(return_value=source)
-        command, ctx = await self.command('f-feedback-message')
-        self.assertTrue(command.default_member_permissions.administrator)
-        ctx.author.guild_permissions = discord.Permissions(manage_guild=True)
-        await command.callback(ctx, link=link)
-        self.assertIn('管理者権限', message_text(ctx.respond.await_args))
-        self.assertFalse(self.app.feedback_message_store.path.exists())
-        self.guild.fetch_channel.assert_not_awaited()
-
-        ctx.author.guild_permissions = discord.Permissions(administrator=True)
-        await command.callback(ctx)
-        self.assertIn(default, message_text(ctx.respond.await_args))
-        await command.callback(ctx, link=f'<{link}>')
-        self.assertIn(custom, message_text(ctx.respond.await_args))
-        self.assertTrue(ctx.respond.await_args.kwargs['ephemeral'])
+        view, user = await self.admin_settings()
+        interaction = settings_interaction(self.guild, user)
+        await select_setting(view, interaction, 'feedback-message')
+        self.assertIn(default, message_text(interaction.response.edit_message.await_args))
+        await import_feedback(view, interaction, f'<{link}>')
+        self.assertIn(custom, message_text(interaction.edit_original_response.await_args))
         self.guild.fetch_channel.assert_awaited_once_with(11)
         source.fetch_message.assert_awaited_once_with(21)
         self.assertEqual(self.app.states[123].feedback_message, custom)
         self.assertEqual(self.app.feedback_message_store.get(456), default)
-        invalid = ({'link': 'https://example.com/channels/123/11/21'},
-                   {'link': 'https://discord.com/channels/456/11/21'}, {'link': link, 'reset': True})
-        for options in invalid:
-            with self.subTest(options=options):
-                await command.callback(ctx, **options)
+        for invalid_link in ('https://example.com/channels/123/11/21', 'https://discord.com/channels/456/11/21'):
+            with self.subTest(link=invalid_link):
+                await import_feedback(view, interaction, invalid_link)
+                self.assertIn('同じサーバー内', message_text(interaction.followup.send.await_args))
                 self.assertEqual(self.app.states[123].feedback_message, custom)
         self.guild.fetch_channel.assert_awaited_once_with(11)
         source.fetch_message.return_value.content = ''
-        await command.callback(ctx, link=link)
-        self.assertIn('本文のある投稿', message_text(ctx.respond.await_args))
+        await import_feedback(view, interaction, link)
+        self.assertIn('本文のある投稿', message_text(interaction.followup.send.await_args))
         self.assertEqual(self.app.states[123].feedback_message, custom)
 
         await self.restart()
-        command, ctx = await self.command('f-feedback-message')
-        ctx.author.guild_permissions = discord.Permissions(administrator=True)
-        await command.callback(ctx)
-        self.assertIn(custom, message_text(ctx.respond.await_args))
-        await command.callback(ctx, reset=True)
-        self.assertIn(default, message_text(ctx.respond.await_args))
+        view, user = await self.admin_settings()
+        interaction = settings_interaction(self.guild, user)
+        await select_setting(view, interaction, 'feedback-message')
+        self.assertIn(custom, message_text(interaction.response.edit_message.await_args))
+        await view.children[2].callback(interaction)
+        self.assertIn(default, message_text(interaction.response.edit_message.await_args))
         await self.restart()
         self.assertEqual(self.app.states[123].feedback_message, default)
 
@@ -232,15 +248,15 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
                     for thread in feedback_threads]
         destination.send = AsyncMock(side_effect=starters)
         event = await self.create(create_feedback_threads=True)
-        command, ctx = await self.command('f-channels')
-        ctx.author.guild_permissions = discord.Permissions(administrator=True)
-        await command.callback(ctx, target='party-feedback', channel=destination)
-        command, ctx = await self.command('f-feedback-message')
-        ctx.author.guild_permissions = discord.Permissions(administrator=True)
+        view, user = await self.admin_settings()
+        interaction = settings_interaction(self.guild, user)
+        await select_setting(view, interaction, 'party-feedback')
+        await select_setting(view, interaction, destination, index=1)
         custom_guide = '**お疲れさまでした！** @everyone\n'.ljust(4000, '感')
         self.channels[12] = Mock(spec=discord.TextChannel, guild=self.guild,
                                  fetch_message=AsyncMock(return_value=SimpleNamespace(content=custom_guide)))
-        await command.callback(ctx, link='https://discord.com/channels/123/12/22')
+        await select_setting(view, interaction, 'feedback-message')
+        await import_feedback(view, interaction, 'https://discord.com/channels/123/12/22')
         event.definition.title = '防' * 100
         state = self.app.states[123]
         context = self.app.party_context(state, event)
@@ -368,7 +384,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         initially_enabled = await self.create(create_feedback_threads=True)
         self.assertFalse(initially_disabled.definition.create_feedback_threads)
         self.assertTrue(initially_enabled.definition.create_feedback_threads)
-        edit, ctx = await self.command('f-event-edit')
+        edit, ctx = await self.command('f-events edit')
         await edit.callback(ctx, event_id=initially_disabled.event_id, create_feedback_threads=True)
         await edit.callback(ctx, event_id=initially_enabled.event_id, create_feedback_threads=False)
         await edit.callback(ctx, event_id=initially_enabled.event_id, title='報告なし')
@@ -377,7 +393,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(restored[initially_disabled.event_id].definition.create_feedback_threads)
         event = restored[initially_enabled.event_id]
         self.assertFalse(event.definition.create_feedback_threads)
-        listing, ctx = await self.command('f-events')
+        listing, ctx = await self.command('f-events list')
         await listing.callback(ctx)
         self.assertIn('報告スレッド: 作成しない', message_text(ctx.respond.call_args))
 
@@ -421,7 +437,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_edit_is_saved_and_failed_save_rolls_back(self):
         event = await self.create()
-        command, ctx = await self.command('f-event-edit')
+        command, ctx = await self.command('f-events edit')
         await command.callback(ctx, event_id=event.event_id[:8], title='変更後',
                                starts_at='2030-01-03 21:00', end_after=120,
                                recruitment_text='募集文', channel=self.channels[9])
@@ -435,13 +451,13 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored.starts_at, datetime(2030, 1, 3, 21))
 
     async def test_invalid_end_channel_and_empty_edit_do_not_change_events(self):
-        command, ctx = await self.command('f-formation')
+        command, ctx = await self.command('f-events create')
         foreign = SimpleNamespace(id=8, guild=SimpleNamespace(id=999))
         for kwargs in ({'end_after': 0}, {'channel': foreign}):
             await command.callback(ctx, title='周回', starts_at='2030-01-02 21:00', **kwargs)
             self.assertEqual(self.app.states[123].events, [])
         event = await self.create()
-        edit, ctx = await self.command('f-event-edit')
+        edit, ctx = await self.command('f-events edit')
         await edit.callback(ctx, event_id=event.event_id[:8])
         self.assertIn('イベント設定', message_text(ctx.respond.call_args))
         self.assertIn('view', ctx.respond.call_args.kwargs)
@@ -527,12 +543,12 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(restored.error)
         self.assertIn('編成が完了', message_text(self.channels[9].send.call_args))
         category.create_text_channel.assert_awaited_once()
-        listing, ctx = await self.command('f-events')
+        listing, ctx = await self.command('f-events list')
         await listing.callback(ctx)
         self.assertIn('<#9>', message_text(ctx.respond.call_args))
 
     async def test_category_requires_channel_management_permission(self):
-        command, ctx = await self.command('f-formation')
+        command, ctx = await self.command('f-events create')
         await command.callback(ctx, title='周回', starts_at='2030-01-02 21:00',
                                channel=self.category(manage_channels=False))
         self.assertEqual(self.app.states[123].events, [])
@@ -554,7 +570,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         event = await self.create()
         event.recruiting_message = self.message(55)
         event.formation_message = self.message(56)
-        command, ctx = await self.command('f-event-cancel')
+        command, ctx = await self.command('f-events cancel')
         await command.callback(ctx, event_id=event.event_id[:8])
         self.assertTrue(event.cancelled)
         event.formation_message.edit.assert_awaited_once_with(view=None)
@@ -563,13 +579,13 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         restored, = await self.restart()
         self.assertTrue(restored.completed)
         self.assertTrue(restored.cancelled)
-        listing, ctx = await self.command('f-events')
+        listing, ctx = await self.command('f-events list')
         await listing.callback(ctx, include_finished=True)
         self.assertIn('取消済み', message_text(ctx.respond.call_args))
 
     async def test_cancel_save_failure_keeps_event_running(self):
         event = await self.create()
-        command, ctx = await self.command('f-event-cancel')
+        command, ctx = await self.command('f-events cancel')
         with patch.object(self.app, 'save_events', side_effect=OSError('disk full')):
             with self.assertLogs(level='ERROR'):
                 await command.callback(ctx, event_id=event.event_id[:8])
@@ -592,7 +608,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         role.name, role.guild = '専用ロール', self.guild
         role.is_default.return_value = False
         self.roles[99] = role
-        command, ctx = await self.command('f-event-role')
+        command, ctx = await self.command('f-events role')
         await command.callback(ctx, event_id=first.event_id[:8], role=role, count=2)
         self.assertIn('専用ロール を 2人', message_text(ctx.respond.await_args))
         self.assertEqual(first.definition.formation, {10: 1, 99: 2})
@@ -612,7 +628,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         await command.callback(ctx, event_id=first.event_id[:8], role=configured_role, count=1)
         self.assertIn('emoji10 を 1人', message_text(ctx.respond.await_args))
 
-        listing, ctx = await self.command('f-events')
+        listing, ctx = await self.command('f-events list')
         state = self.app.states[123]
         emoji = discord.PartialEmoji(name='healer', id=1234567890123456789)
         state.ROLES[self.roles[10]].emoji = emoji
@@ -687,7 +703,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.guild.create_scheduled_event.assert_awaited_once()
         remote.edit.assert_not_awaited()
         self.assertEqual(len(self.app.states[123].events), 1)
-        cancel, ctx = await self.command('f-event-cancel')
+        cancel, ctx = await self.command('f-events cancel')
         await cancel.callback(ctx, event_id=restored.event_id[:8])
         await self.app.schedulers[123].discord_events._task
         remote.delete.assert_awaited_once()
@@ -704,7 +720,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
                   "color": 0x445566, "scheduled": True, "force_id": 2, "publish_to_discord": False}
         path = self.app.event_store.path
         path.write_text(json.dumps({"123": [future]}), encoding="utf-8")
-        command, ctx = await self.command('f-timetable')
+        command, ctx = await self.command('f-auto-schedule refresh')
         entry = DefenseScheduleEntry(starts_at, 2, False)
 
         with patch('party_bot.main.getTable', return_value=[entry]):
@@ -730,7 +746,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
                                  status=discord.ScheduledEventStatus.scheduled,
                                  **self.guild.create_scheduled_event.await_args.kwargs)
         self.guild.fetch_scheduled_events.return_value = [remote]
-        command, ctx = await self.command('f-event-edit')
+        command, ctx = await self.command('f-events edit')
         await command.callback(ctx, event_id=event.event_id[:8], starts_at='2030-01-01 16:00',
                                recruit_before=45, create_feedback_threads=True)
         state.sync_schedule(entries, self.now)
@@ -768,7 +784,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         role.is_default.return_value = False
         role.managed = False
 
-        command, ctx = await self.command('f-event-role')
+        command, ctx = await self.command('f-events role')
         await command.callback(ctx, event_id=event.event_id, role=role, count=2)
         self.assertTrue(await sync._task)
 
@@ -805,7 +821,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         sync = self.app.schedulers[123].discord_events
         await sync._task
         self.guild.create_scheduled_event.assert_not_awaited()
-        command, ctx = await self.command('f-discord-event-sync')
+        command, ctx = await self.command('f-bot sync')
         await command.callback(ctx)
         self.assertIn('1件が登録待ち', message_text(ctx.respond.call_args))
         events.pop()
@@ -824,16 +840,31 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         remote.description = f'DQX募集ID: {event.event_id}'
         self.guild.fetch_scheduled_events.return_value = [remote]
 
-        command, ctx = await self.command('f-discord-event-sync')
-        self.assertTrue(command.default_member_permissions.manage_guild)
-        await command.callback(ctx)
+        bot = create_bot(config=self.config, data_dir=self.directory)
+        self.addAsyncCleanup(bot.close)
+        bot.application.states = self.app.states
+        bot.application.schedulers.update(self.app.schedulers)
+        group = next(command for command in bot.pending_application_commands if command.name == 'f-bot')
+        author = SimpleNamespace(guild_permissions=discord.Permissions(), roles=[self.roles[40]])
+        ctx = SimpleNamespace(bot=bot, guild=self.guild, author=author, interaction=SimpleNamespace(),
+                              respond=AsyncMock(), defer=AsyncMock())
+
+        async def invoke_sync():
+            ctx.interaction.data = {'options': [{'name': 'sync'}]}
+            await group.invoke(ctx)
+
+        with self.assertRaises(discord.CheckFailure):
+            await invoke_sync()
+        ctx.defer.assert_not_awaited()
+        self.app.command_roles.update(123, 'f-discord-event-sync', 'allow', 40)
+        await invoke_sync()
         ctx.defer.assert_awaited_once_with(ephemeral=True)
         remote.edit.assert_awaited_once_with(name=event.title, description=fields['description'])
         self.guild.create_scheduled_event.assert_awaited_once()
         self.assertIn('強制同期が完了', message_text(ctx.respond.call_args))
 
         self.guild.fetch_scheduled_events.return_value = []
-        await command.callback(ctx)
+        await invoke_sync()
         self.assertEqual(self.guild.create_scheduled_event.await_count, 2)
         self.guild.create_scheduled_event.assert_awaited_with(**fields)
 
@@ -862,7 +893,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         path = self.app.event_store.path
         path.write_text(json.dumps({"123": [future, completed, past]}), encoding="utf-8")
 
-        command, ctx = await self.command('f-discord-event-sync')
+        command, ctx = await self.command('f-bot sync')
         await command.callback(ctx)
 
         self.guild.create_scheduled_event.assert_awaited_once()
@@ -874,7 +905,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["id"] for item in saved if item["publish_to_discord"]], [future["id"]])
 
     async def test_forced_discord_sync_reports_failure_and_ignores_retry_delay(self):
-        command, ctx = await self.command('f-discord-event-sync')
+        command, ctx = await self.command('f-bot sync')
         self.guild.fetch_scheduled_events.side_effect = [TimeoutError(), []]
         with patch('party_bot.services.discord_events.monotonic', return_value=10):
             with self.assertLogs(level='ERROR'):
@@ -887,7 +918,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
     async def test_forced_discord_sync_reports_missing_discord_permission(self):
         self.guild.fetch_scheduled_events.side_effect = discord.Forbidden(
             SimpleNamespace(status=403, reason="Forbidden"), {"code": 50013, "message": "Missing Permissions"})
-        command, ctx = await self.command('f-discord-event-sync')
+        command, ctx = await self.command('f-bot sync')
         with self.assertLogs(level='ERROR'):
             await command.callback(ctx)
         self.assertIn('Botの「イベントの作成」権限', message_text(ctx.respond.call_args))
@@ -910,7 +941,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.guild.create_scheduled_event.side_effect = create_event
         await self.create()
         await asyncio.wait_for(started.wait(), timeout=2)
-        command, ctx = await self.command('f-discord-event-sync')
+        command, ctx = await self.command('f-bot sync')
         forced = asyncio.create_task(command.callback(ctx))
         try:
             await asyncio.sleep(0)
@@ -937,7 +968,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         configs = json.loads(self.config.read_text(encoding='utf-8'))
         configs[0]['force_ids'] = [0]
         self.config.write_text(json.dumps(configs), encoding='utf-8')
-        select, ctx = await self.command('f-force')
+        select, ctx = await self.command('f-auto-schedule force')
         await select.callback(ctx, force_id=2)
         state = self.app.states[123]
         self.assertEqual(state.selected_force_ids, {None})
@@ -958,7 +989,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_event_list_buttons_change_pages_and_keep_finished_filter(self):
         events = sorted([await self.create() for _ in range(5)], key=lambda event: event.event_id)
-        listing, ctx = await self.command('f-events')
+        listing, ctx = await self.command('f-events list')
         events[-1].completed = True
         await listing.callback(ctx)
         initial = ctx.respond.await_args
@@ -968,9 +999,10 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         await listing.callback(ctx, page=2, include_finished=True)
         initial = ctx.respond.await_args
         view = initial.kwargs['view']
-        row, = view.to_components()
+        row, _ = view.to_components()
         self.assertEqual([button['label'] for button in row['components']], ['<', '2/3', '>'])
-        self.assertEqual([button.disabled for button in view.children], [False, True, False])
+        self.assertEqual([button.disabled for button in view.children if isinstance(button, discord.ui.Button)],
+                         [False, True, False])
         self.assertEqual(len(initial.kwargs['embeds']), 2)
         self.assertIn(events[2].event_id[:8], message_text(initial))
 
@@ -980,7 +1012,9 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         last_page = response.edit_message.await_args
         self.assertIs(last_page.kwargs['view'], view)
         self.assertEqual(view.page_number.label, '3/3')
-        self.assertEqual([button.disabled for button in view.children], [False, True, True])
+        self.assertEqual([button.disabled for button in view.children if isinstance(button, discord.ui.Button)],
+                         [False, True, True])
+        self.assertEqual([option.value for option in view.event_select.options], [events[4].event_id])
         self.assertEqual(len(last_page.kwargs['embeds']), 1)
         self.assertIn(events[4].event_id[:8], message_text(last_page))
 
@@ -989,11 +1023,12 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message_text(response.edit_message.await_args), message_text(initial))
         await view.previous_page.callback(interaction)
         self.assertEqual(view.page_number.label, '1/3')
-        self.assertEqual([button.disabled for button in view.children], [True, True, False])
+        self.assertEqual([button.disabled for button in view.children if isinstance(button, discord.ui.Button)],
+                         [True, True, False])
         self.assertIn(events[0].event_id[:8], message_text(response.edit_message.await_args))
 
     async def test_event_list_handles_empty_results_and_invalid_page(self):
-        listing, ctx = await self.command('f-events')
+        listing, ctx = await self.command('f-events list')
         await listing.callback(ctx)
         initial = ctx.respond.await_args
         view = initial.kwargs['view']
@@ -1006,7 +1041,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_event_list_keeps_emoji_markup_whole_in_long_formations(self):
         event = await self.create()
-        listing, ctx = await self.command('f-events')
+        listing, ctx = await self.command('f-events list')
         state = self.app.states[123]
         emoji = discord.PartialEmoji(name='formation_role', id=1234567890123456789, animated=True)
         for role_id in range(100, 140):
@@ -1025,17 +1060,65 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entries[-1], '…')
         self.assertTrue(all(entry == f'{emoji}×1' for entry in entries[:-1]))
 
-    async def test_event_commands_accept_discord_role_override(self):
+    async def test_event_list_actions_check_roles_and_confirm_cancellation(self):
         event = await self.create()
-        for name, kwargs in [('f-events', {}), ('f-event-edit', {'event_id': event.event_id, 'title': '不可'}),
-                             ('f-event-role', {'event_id': event.event_id, 'role': self.roles[10], 'count': 2}),
-                             ('f-event-cancel', {'event_id': event.event_id})]:
-            command, ctx = await self.command(name)
-            ctx.author.guild_permissions.manage_guild = False
-            await command.callback(ctx, **kwargs)
-            ctx.respond.assert_awaited()
-        self.assertEqual(event.title, '不可')
+        other = await self.create()
+        listing, ctx = await self.command('f-events list')
+        edit_role = self.roles[40]
+        self.app.command_roles.update(123, 'f-event-edit', 'allow', edit_role.id)
+        ctx.author.roles = []
+        interaction = settings_interaction(self.guild, ctx.author)
+        await listing.callback(ctx)
+        view = ctx.respond.await_args.kwargs['view']
+
+        async def open_actions():
+            with patch.object(discord.ui.Select, 'values', [event.event_id]):
+                await view.event_select.callback(interaction)
+            self.assertTrue(interaction.response.send_message.await_args.kwargs['ephemeral'])
+            return interaction.response.send_message.await_args.kwargs['view']
+
+        actions = await open_actions()
+        await actions.edit_details.callback(interaction)
+        self.assertIn('利用権限', message_text(interaction.response.send_message.await_args))
+        ctx.author.roles = [edit_role]
+        await actions.edit_details.callback(interaction)
+        editor = interaction.response.edit_message.await_args.kwargs['view']
+        editor.definition.title = '編集済み'
+        ctx.author.roles = []
+        await editor.commit.callback(interaction)
+        self.assertIn('利用権限', message_text(interaction.response.send_message.await_args))
+        self.assertEqual(event.title, '周回')
+        ctx.author.roles = [edit_role]
+        await editor.commit.callback(interaction)
+        self.assertEqual(event.title, '編集済み')
+        self.assertEqual(other.title, '周回')
+
+        actions = await open_actions()
+        role = self.roles[10]
+        role.guild, role.managed = self.guild, False
+        role.is_default.return_value = False
+        with patch.object(discord.ui.Select, 'values', [role]):
+            await actions.roles.callback(interaction)
+        modal = interaction.response.send_modal.await_args.args[0]
+        modal.count.value = '2'
+        await modal.callback(interaction)
+        self.assertEqual(event.definition.formation, {10: 2})
+        self.assertEqual(other.definition.formation, {10: 1})
+
+        self.app.command_roles.update(123, 'f-event-cancel', 'allow', edit_role.id)
+        actions = await open_actions()
+        await actions.request_cancel.callback(interaction)
+        await actions.request_cancel.callback(interaction)
+        self.assertFalse(event.completed)
+        ctx.author.roles = []
+        await actions.confirm_cancel.callback(interaction)
+        self.assertFalse(event.completed)
+        self.assertIn('利用権限', message_text(interaction.response.send_message.await_args))
+        ctx.author.roles = [edit_role]
+        await actions.confirm_cancel.callback(interaction)
         self.assertTrue(event.completed)
+        self.assertTrue(event.cancelled)
+        self.assertFalse(other.completed)
 
     async def test_missing_discord_message_restores_as_suspended_without_losing_reference(self):
         event = await self.create()
@@ -1095,7 +1178,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         event = await self.create(recruit_before=90, formation_before=20, remind_before=30, end_after=120)
         self.assertEqual(event.recruit_at, datetime(2030, 1, 2, 19, 30))
         self.assertEqual(event.remind_at, datetime(2030, 1, 2, 20, 30))
-        edit, ctx = await self.command('f-event-edit')
+        edit, ctx = await self.command('f-events edit')
         await edit.callback(ctx, event_id=event.event_id, starts_at='2030-01-03 22:00')
         restored, = await self.restart()
         self.assertEqual(restored.recruit_at, datetime(2030, 1, 3, 20, 30))
@@ -1121,7 +1204,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
     async def test_formation_offset_edit_preserves_other_events_and_validates_order(self):
         event = await self.create()
         other = await self.create()
-        edit, ctx = await self.command('f-event-edit')
+        edit, ctx = await self.command('f-events edit')
         await edit.callback(ctx, event_id=event.event_id, formation_before=5)
         self.assertEqual(event.formation_at, event.starts_at - timedelta(minutes=5))
         self.assertEqual(other.definition.formation_before, 10)
@@ -1134,7 +1217,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         event = await self.create()
         self.assertIsNone(event.remind_at)
         self.assertNotIn(EventPhase.REMINDER, event.due_phases(event.starts_at))
-        edit, ctx = await self.command('f-event-edit')
+        edit, ctx = await self.command('f-events edit')
         await edit.callback(ctx, event_id=event.event_id, remind_before=20)
         self.assertEqual(event.remind_at, event.starts_at - timedelta(minutes=20))
         await edit.callback(ctx, event_id=event.event_id, remind_before=0)
@@ -1147,7 +1230,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.channels[1].send.await_count, 1)
 
     async def test_invalid_relative_times_do_not_create_event(self):
-        create, ctx = await self.command('f-formation')
+        create, ctx = await self.command('f-events create')
         for options in ({'recruit_before': 10}, {'recruit_before': 15, 'remind_before': 20},
                         {'remind_before': 10}, {'remind_before': -1}, {'end_after': 0},
                         {'recruit_before': 525601}, {'formation_before': -1}, {'formation_before': 525601},
@@ -1158,7 +1241,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_edit_and_role_changes_use_configured_recruitment_boundary(self):
         event = await self.create(recruit_before=90)
-        edit, ctx = await self.command('f-event-edit')
+        edit, ctx = await self.command('f-events edit')
         with patch('party_bot.commands.now_jst', return_value=event.starts_at - timedelta(minutes=60)):
             await edit.callback(ctx, event_id=event.event_id, title='不可')
         self.assertEqual(event.title, '周回')
@@ -1209,23 +1292,23 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
     async def test_light_capacity_can_be_created_edited_and_restored(self):
         event = await self.create(light_party_limit=3)
         other = await self.create()
-        edit, ctx = await self.command('f-event-edit')
+        edit, ctx = await self.command('f-events edit')
         await edit.callback(ctx, event_id=event.event_id[:8], light_party_limit=6)
         self.assertEqual(event.definition.light_party_limit, 6)
         self.assertEqual(other.definition.light_party_limit, 4)
         restored = await self.restart()
         self.assertEqual(next(e for e in restored if e.event_id == event.event_id).definition.light_party_limit, 6)
-        listing, ctx = await self.command('f-events')
+        listing, ctx = await self.command('f-events list')
         await listing.callback(ctx)
         self.assertIn('定員: 6人', message_text(ctx.respond.call_args))
 
     async def test_invalid_light_capacity_is_rejected_without_creating_or_changing_events(self):
-        create, ctx = await self.command('f-formation')
+        create, ctx = await self.command('f-events create')
         for limit in (0, -1, 100):
             await create.callback(ctx, title='周回', starts_at='2030-01-02 21:00', light_party_limit=limit)
             self.assertEqual(self.app.states[123].events, [])
         event = await self.create(light_party_limit=3)
-        edit, ctx = await self.command('f-event-edit')
+        edit, ctx = await self.command('f-events edit')
         await edit.callback(ctx, event_id=event.event_id, light_party_limit=0)
         self.assertEqual(event.definition.light_party_limit, 3)
 
@@ -1336,7 +1419,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
     async def test_template_save_select_restore_and_changes_are_independent(self):
         original = await self.create(light_party_limit=6)
         original.definition.formation = {10: 2, 30: 1}
-        save, ctx = await self.command('f-template-save')
+        save, ctx = await self.command('f-template save')
         await save.callback(ctx, name='周回用', event_id=original.event_id[:8])
         created = await self.create(template='周回用')
         overridden = await self.create(template='周回用', light_party_limit=3)
@@ -1346,7 +1429,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         original.definition.formation[10] = 5
         await save.callback(ctx, name='周回用', event_id=original.event_id[:8])
         self.assertEqual(created.definition.formation[10], 2)
-        delete, ctx = await self.command('f-template-delete')
+        delete, ctx = await self.command('f-template delete')
         await delete.callback(ctx, name='周回用')
         self.assertEqual(created.definition.formation, {10: 2, 30: 1})
         restored = await self.restart()
@@ -1354,16 +1437,16 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.formation_templates.names(123), [])
 
     async def test_default_template_survives_restart_and_can_be_selected_from_candidates(self):
-        save, ctx = await self.command('f-template-save')
+        save, ctx = await self.command('f-template save')
         await save.callback(ctx, name='標準編成')
         await self.restart()
-        create, ctx = await self.command('f-formation')
+        create, ctx = await self.command('f-events create')
         option = next(option for option in create.options if option.name == 'template')
         choices = await option.autocomplete(SimpleNamespace(interaction=SimpleNamespace(guild=self.guild), value='標準'))
         self.assertEqual(choices, ['標準編成'])
         event = await self.create(template='標準編成')
         self.assertEqual(event.definition.formation, {10: 1})
-        listing, ctx = await self.command('f-templates')
+        listing, ctx = await self.command('f-template list')
         await listing.callback(ctx)
         self.assertIn('標準編成', message_text(ctx.respond.call_args))
         self.assertIn('定員 4人', message_text(ctx.respond.call_args))
@@ -1372,9 +1455,9 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
     async def test_templates_are_guild_scoped_and_deleted_roles_block_creation(self):
         from party_bot.services.formation_templates import FormationTemplate
 
-        await self.command('f-formation')
+        await self.command('f-events create')
         self.app.formation_templates.save(999, FormationTemplate('他サーバー', {10: 1}))
-        create, ctx = await self.command('f-formation')
+        create, ctx = await self.command('f-events create')
         await create.callback(ctx, title='不可', starts_at='2030-01-02 21:00', template='他サーバー')
         self.assertEqual(self.app.states[123].events, [])
         choices = next(option for option in create.options if option.name == 'template').autocomplete
@@ -1383,14 +1466,14 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         await create.callback(ctx, title='不可', starts_at='2030-01-02 21:00', template='削除済み')
         self.assertIn('ロールが見つかりません', message_text(ctx.respond.call_args))
         self.assertEqual(self.app.states[123].events, [])
-        listing, ctx = await self.command('f-templates')
+        listing, ctx = await self.command('f-template list')
         await listing.callback(ctx)
         self.assertIn('削除済みロール×1', message_text(ctx.respond.await_args))
 
     async def test_template_write_failure_preserves_existing_template(self):
         from party_bot.services.formation_templates import FormationTemplate
 
-        save, ctx = await self.command('f-template-save')
+        save, ctx = await self.command('f-template save')
         await save.callback(ctx, name='標準')
         before = self.app.formation_templates.path.read_bytes()
         with patch('party_bot.services.formation_templates.Path.replace', side_effect=OSError('disk full')):
@@ -1399,17 +1482,45 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.formation_templates.get(123, '標準').formation, {10: 1})
         self.assertEqual(self.app.formation_templates.path.read_bytes(), before)
 
-    async def test_template_commands_accept_discord_role_override_and_reject_empty_names(self):
-        for command_name, args in [('f-template-save', {'name': '標準'}), ('f-templates', {}),
-                                   ('f-template-delete', {'name': '標準'})]:
-            command, ctx = await self.command(command_name)
-            ctx.author.guild_permissions.manage_guild = False
-            await command.callback(ctx, **args)
-            ctx.respond.assert_awaited()
-        self.assertEqual(self.app.formation_templates.names(123), [])
-        save, ctx = await self.command('f-template-save')
-        await save.callback(ctx, name=' ')
-        self.assertEqual(self.app.formation_templates.names(123), [])
+    async def test_template_subcommands_use_separate_legacy_role_policies(self):
+        await self.app.fetch()
+        bot = create_bot(config=self.config, data_dir=self.directory)
+        self.addAsyncCleanup(bot.close)
+        bot.application.states = self.app.states
+        group = next(command for command in bot.pending_application_commands if command.name == 'f-template')
+        user = SimpleNamespace(guild_permissions=discord.Permissions(), roles=[])
+        ctx = SimpleNamespace(bot=bot, guild=self.guild, author=user, interaction=SimpleNamespace(), respond=AsyncMock())
+
+        async def invoke(action, name=None):
+            options = [] if name is None else [{'name': 'name', 'type': 3, 'value': name}]
+            ctx.interaction.data = {'options': [{'name': action, 'options': options}]}
+            await group.invoke(ctx)
+
+        policies = self.app.command_roles
+        templates = bot.application.formation_templates
+        policies.update(123, 'f-template-save', 'allow', 40)
+        policies.update(123, 'f-templates', 'allow', 50)
+        policies.update(123, 'f-template-delete', 'allow', 60)
+        user.roles = [self.roles[40]]
+        await invoke('save', '標準')
+        self.assertEqual(templates.names(123), ['標準'])
+        with self.assertRaises(discord.CheckFailure):
+            await invoke('list')
+        with self.assertRaises(discord.CheckFailure):
+            await invoke('delete', '標準')
+
+        user.roles = [self.roles[50]]
+        await invoke('list')
+        self.assertIn('標準', message_text(ctx.respond.await_args))
+        user.roles = [self.roles[60]]
+        await invoke('delete', '標準')
+        self.assertEqual(templates.names(123), [])
+        await invoke('delete', '標準')
+        self.assertIn('/f-template list', message_text(ctx.respond.await_args))
+
+        user.roles = [self.roles[40]]
+        await invoke('save', ' ')
+        self.assertEqual(templates.names(123), [])
 
     async def test_legacy_event_color_is_saved_on_restore_and_survives_another_restart(self):
         event = await self.create()

@@ -104,7 +104,7 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
         await press(view, '安定版再起動', action)
         context.report_error.assert_called_once_with(error)
         action.followup.send.assert_awaited_once()
-        self.assertIn('/f-restart', action.followup.send.call_args.args[0])
+        self.assertIn('/f-bot restart', action.followup.send.call_args.args[0])
 
     async def test_reboot_dialog_rechecks_owner_and_guild(self):
         for change in ('owner', 'guild', 'dm'):

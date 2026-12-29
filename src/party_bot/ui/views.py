@@ -306,26 +306,55 @@ class RecruitView(EventView):
 class EventListView(discord.ui.View):
     PAGE_SIZE = 2
 
-    def __init__(self, state, events, page):
+    def __init__(self, state, events, page, *, user_id, open_event):
         self.pages = max(1, (len(events) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
         if not 1 <= page <= self.pages:
             raise ValueError(f'ページは1〜{self.pages}を指定してください')
         super().__init__(disable_on_timeout=True)
         self.state = state
         self.events = events
+        self.user_id, self.open_event = user_id, open_event
         self._page_lock = Lock()
+        self.event_select = None
+        if events:
+            self.event_select = discord.ui.Select(placeholder='操作するイベントを選ぶ', row=1)
+            self.event_select.callback = self.select_event
+            self.add_item(self.event_select)
         self._set_page(page)
+
+    def page_events(self):
+        start = (self.page - 1) * self.PAGE_SIZE
+        return self.events[start:start + self.PAGE_SIZE]
 
     def _set_page(self, page):
         self.page = page
         self.previous_page.disabled = page == 1
         self.page_number.label = f'{page}/{self.pages}'
         self.next_page.disabled = page == self.pages
+        if self.event_select is not None:
+            self.event_select.options = [
+                discord.SelectOption(label=event.title[:100], value=event.event_id,
+                                     description=f'{event.starts_at:%Y/%m/%d %H:%M} / {event.event_id[:8]}')
+                for event in self.page_events()
+            ]
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.user_id and interaction.guild_id == self.state.GUILD.id:
+            return True
+        await interaction.response.send_message('この一覧は開いたユーザーだけが操作できます', ephemeral=True)
+        return False
+
+    async def select_event(self, interaction):
+        values = self.event_select.values
+        event = next((event for event in self.page_events() if values and event.event_id == values[0]), None)
+        if event is None:
+            await interaction.response.send_message('現在のページからイベントを選び直してください', ephemeral=True)
+            return
+        await self.open_event(interaction, event)
 
     def payload(self):
         embeds = []
-        start = (self.page - 1) * self.PAGE_SIZE
-        for event in self.events[start:start + self.PAGE_SIZE]:
+        for event in self.page_events():
             status = ("取消済み" if event.cancelled else "終了" if event.completed else
                       "停止中" if event.failed_phase else "進行中" if event.is_live else "予定")
             channel_id = (getattr(event.created_channel, "id", None)
@@ -426,5 +455,5 @@ class RebootView(discord.ui.View):
             self.context.report_error(error)
             await interaction.followup.send(
                 '再起動に失敗しました。Botは継続稼働しています。'
-                '安定版の場合はmainブランチの有無と作業ツリーの変更を確認し、/f-restart で再試行してください。',
+                '安定版の場合はmainブランチの有無と作業ツリーの変更を確認し、/f-bot restart で再試行してください。',
                 ephemeral=True)

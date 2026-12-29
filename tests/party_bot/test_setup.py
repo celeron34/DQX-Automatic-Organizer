@@ -5,6 +5,8 @@ from datetime import timedelta
 import unittest
 from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
+from discord import Permissions
+
 from tests import message_text
 from . import test_event_management
 from party_bot.events.definition import EventPhase
@@ -21,7 +23,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
 
     def interaction(self, user_id=777):
         return SimpleNamespace(guild=self.guild,
-            user=SimpleNamespace(id=user_id, guild_permissions=SimpleNamespace(manage_guild=True)),
+            user=SimpleNamespace(id=user_id, guild_permissions=Permissions(manage_guild=True)),
             response=SimpleNamespace(send_message=AsyncMock(), edit_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock()),
             followup=SimpleNamespace(send=AsyncMock()), edit_original_response=AsyncMock())
 
@@ -29,7 +31,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         await next(item for item in view.children if getattr(item, 'label', None) == label).callback(interaction)
 
     async def open_create(self):
-        command, ctx = await self.command('f-formation')
+        command, ctx = await self.command('f-events create')
         await command.callback(ctx)
         return ctx.respond.call_args.kwargs['view']
 
@@ -42,7 +44,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_saved_formation_default_applies_to_new_manual_events_after_restart(self):
         existing = await self.create()
-        command, ctx = await self.command('f-auto-schedule')
+        command, ctx = await self.command('f-auto-schedule settings')
         await command.callback(ctx, formation_before=20)
         await self.restart()
         created = await self.create()
@@ -58,7 +60,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(explicit_zero.formation_at, explicit_zero.starts_at)
 
     async def test_zero_formation_default_and_other_guild_settings_are_independent(self):
-        command, ctx = await self.command('f-auto-schedule')
+        command, ctx = await self.command('f-auto-schedule settings')
         await command.callback(ctx, formation_before=0)
         await self.restart()
         event = await self.create()
@@ -77,7 +79,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         await modal.callback(action)
         await self.button(view, 'この内容で保存', action)
         self.assertEqual(self.app.states[123].events[0].definition.formation_before, 20)
-        command, ctx = await self.command('f-auto-schedule')
+        command, ctx = await self.command('f-auto-schedule settings')
         await command.callback(ctx)
         view = ctx.respond.call_args.kwargs['view']
         await self.button(view, '編成時刻', action)
@@ -130,7 +132,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_edit_dialog_keeps_original_until_save_and_rechecks_live_state(self):
         event = await self.create()
-        command, ctx = await self.command('f-event-edit')
+        command, ctx = await self.command('f-events edit')
         await command.callback(ctx, event_id=event.event_id)
         view = ctx.respond.call_args.kwargs['view']
         action = self.interaction()
@@ -203,7 +205,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         manual = await self.create()
         self.assertFalse(manual.definition.create_feedback_threads)
         self.app.formation_templates.save(123, FormationTemplate('周回用', {10: 2}, 6))
-        command, ctx = await self.command('f-auto-schedule')
+        command, ctx = await self.command('f-auto-schedule settings')
         refresh_option = next(option for option in command.options if option.name == 'refresh_hours')
         self.assertEqual(refresh_option.max_value, 96)
         await command.callback(ctx, force_ids='2,3', refresh_hours=96, template='周回用',
@@ -229,7 +231,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.create(create_feedback_threads=False)).definition.create_feedback_threads)
 
     async def test_auto_disable_removes_future_events_and_preserves_live_events(self):
-        command, ctx = await self.command('f-auto-schedule')
+        command, ctx = await self.command('f-auto-schedule settings')
         await command.callback(ctx, force_ids='2', enabled=True)
         state = self.app.states[123]
         state.sync_schedule([DefenseScheduleEntry(self.now + timedelta(hours=2), 2, False),
@@ -242,7 +244,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.app.auto_schedule_store.get(123).enabled)
 
     async def test_auto_settings_immediately_update_and_persist_existing_instances(self):
-        command, ctx = await self.command('f-auto-schedule')
+        command, ctx = await self.command('f-auto-schedule settings')
         await command.callback(ctx, force_ids='2')
         state = self.app.states[123]
         entries = [DefenseScheduleEntry(self.now + timedelta(hours=3 + i), 2, False) for i in range(4)]
@@ -279,7 +281,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.app.auto_schedule_store.get(123).create_feedback_threads)
 
     async def test_auto_dialog_updates_instances_and_adds_cached_force_slots(self):
-        command, ctx = await self.command('f-auto-schedule')
+        command, ctx = await self.command('f-auto-schedule settings')
         await command.callback(ctx, force_ids='2')
         state = self.app.states[123]
         self.app.schedule_entries = [DefenseScheduleEntry(self.now + timedelta(hours=3), 2, False),
@@ -301,13 +303,13 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(event.definition.create_feedback_threads for event in state.events))
 
     async def test_timetable_refreshes_instances_with_latest_settings(self):
-        command, ctx = await self.command('f-auto-schedule')
+        command, ctx = await self.command('f-auto-schedule settings')
         await command.callback(ctx, force_ids='2')
         state = self.app.states[123]
         entries = [DefenseScheduleEntry(self.now + timedelta(hours=3), 2, False)]
         state.sync_schedule(entries, self.now)
         original, = state.events
-        command, ctx = await self.command('f-timetable')
+        command, ctx = await self.command('f-auto-schedule refresh')
         # fetch() reloads saved settings; simulate a stale instance after that reload.
         original.definition.recruit_before = 30
         state.auto_definition.recruit_before = 90
@@ -322,7 +324,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('募集インスタンス情報を更新', message_text(ctx.respond.call_args))
 
     async def test_timetable_reports_refresh_failure_for_discord_authorized_non_manager(self):
-        command, ctx = await self.command('f-timetable')
+        command, ctx = await self.command('f-auto-schedule refresh')
         ctx.author.guild_permissions.manage_guild = False
         with patch.object(self.app.schedulers[123], 'refresh', side_effect=RuntimeError('unavailable')):
             with self.assertLogs(level='ERROR'):
@@ -330,7 +332,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('更新に失敗', ctx.respond.call_args.args[0])
 
     async def test_auto_dialog_and_saved_settings_take_precedence_over_ids_file(self):
-        command, ctx = await self.command('f-auto-schedule')
+        command, ctx = await self.command('f-auto-schedule settings')
         await command.callback(ctx)
         view = ctx.respond.call_args.kwargs['view']
         action = self.interaction()
@@ -349,7 +351,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.schedulers[123].refresh_interval, timedelta(hours=96))
 
     async def test_auto_invalid_settings_and_failed_save_leave_existing_settings(self):
-        command, ctx = await self.command('f-auto-schedule')
+        command, ctx = await self.command('f-auto-schedule settings')
         await command.callback(ctx, force_ids='2')
         for kwargs in ({'force_ids': '-1'}, {'refresh_hours': 0}, {'remind_before': 40}, {'template': '不明'},
                        {'formation_before': -1}, {'formation_before': 30},
@@ -363,7 +365,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.app.auto_schedule_store.get(123).force_ids, [2])
 
     async def test_auto_settings_accept_discord_authorized_non_manager(self):
-        command, ctx = await self.command('f-auto-schedule')
+        command, ctx = await self.command('f-auto-schedule settings')
         ctx.author.guild_permissions.manage_guild = False
         await command.callback(ctx, force_ids='2')
         self.assertTrue(self.app.auto_schedule_store.path.exists())
@@ -381,9 +383,9 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_auto_template_cannot_be_deleted_until_detached(self):
         self.app.formation_templates.save(123, FormationTemplate('周回', {10: 1}))
-        command, ctx = await self.command('f-auto-schedule')
+        command, ctx = await self.command('f-auto-schedule settings')
         await command.callback(ctx, force_ids='2', template='周回')
-        delete, ctx = await self.command('f-template-delete')
+        delete, ctx = await self.command('f-template delete')
         await delete.callback(ctx, name='周回')
         self.assertEqual(self.app.formation_templates.names(123), ['周回'])
         await command.callback(ctx, template='-')

@@ -28,7 +28,7 @@ class FormationTemplateStore:
         name = name.strip()
         record = self._load().get(str(guild_id), {}).get(name)
         if record is None:
-            raise ValueError("テンプレートが見つかりません。/f-templates で確認してください")
+            raise ValueError("テンプレートが見つかりません。/f-template list で確認してください")
         return FormationTemplate(name, {int(role): count for role, count in record["formation"].items()},
                                  record["light_party_limit"])
 

@@ -1,5 +1,6 @@
 from tests import message_text
 import asyncio
+import csv
 import json
 from pathlib import Path
 import subprocess
@@ -9,8 +10,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from discord import PartialEmoji
+from discord import CheckFailure, PartialEmoji, Permissions
 
+from bot_common.permissions import CommandRoleStore
 from party_bot.events.definition import EventDefinition, EventInstance, EventPhase
 from party_bot.main import PartyApplication, create_bot
 from party_bot.services.defense_schedule import now_jst
@@ -43,6 +45,141 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
                                       change_presence=AsyncMock(), close=AsyncMock())
         self.app = PartyApplication(self.client, config=self.config, data_dir=self.directory,
                                     selections=self.directory / 'schedules.json')
+
+    async def test_export_subcommands_preserve_csv_and_separate_legacy_role_policies(self):
+        await self.app.fetch()
+        self.guild.name = 'test-guild'
+
+        async def fetch_members():
+            yield SimpleNamespace(id=99, name='user', display_name='参加者', bot=False,
+                                  joined_at='2030-01-01', roles=[self.roles[10]])
+            yield SimpleNamespace(id=100, bot=True)
+
+        self.guild.fetch_members = fetch_members
+        bot = create_bot(config=self.config, data_dir=self.directory)
+        self.addAsyncCleanup(bot.close)
+        bot.application.states = self.app.states
+        commands = {command.name: command for command in bot.pending_application_commands}
+        user = SimpleNamespace(guild_permissions=Permissions(manage_guild=True), roles=[])
+        ctx = SimpleNamespace(bot=bot, guild=self.guild, author=user,
+                              interaction=SimpleNamespace(), respond=AsyncMock(), defer=AsyncMock())
+
+        async def invoke(kind):
+            ctx.respond.reset_mock()
+            ctx.interaction.data = {'options': [{'name': kind}]}
+            await commands['f-export'].invoke(ctx)
+            self.assertTrue(ctx.respond.await_args.kwargs['ephemeral'])
+            return ctx.respond.await_args
+
+        empty = await invoke('history')
+        self.assertIn('参加履歴はまだありません', message_text(empty))
+        history = self.directory / 'reactionLog' / 'test-guild.csv'
+        history.parent.mkdir(exist_ok=True)
+        history.write_text('2030-01-02-21,99,h\n', encoding='utf-8')
+        result = await invoke('history')
+        attachment = result.kwargs['file']
+        self.addCleanup(attachment.close)
+        self.assertEqual(attachment.filename, 'test-guild.csv')
+        self.assertEqual(attachment.fp.read(), history.read_bytes())
+
+        for kind, trailing_columns, trailing_values in (
+            ('names', ['加入時期'], ['2030-01-01']),
+            ('roles', ['role60', 'role10'], ['', 'role10']),
+        ):
+            with self.subTest(kind=kind):
+                result = await invoke(kind)
+                attachment = result.kwargs['file']
+                self.addCleanup(attachment.close)
+                self.assertEqual(attachment.filename, f'participant_{kind}.csv')
+                self.assertEqual(list(csv.reader(attachment.fp.read().decode('utf-8-sig').splitlines())), [
+                    ['ユーザーID', 'ユーザー名', '表示名', *trailing_columns],
+                    ['99', 'user', '参加者', *trailing_values],
+                ])
+
+        store = CommandRoleStore(self.directory / 'party_command_roles.json')
+        store.update(123, 'f-get-participant-name', 'allow', 40)
+        with self.assertRaises(CheckFailure):
+            await invoke('names')
+        user.guild_permissions = Permissions()
+        user.roles = [self.roles[40]]
+        attachment = (await invoke('names')).kwargs['file']
+        self.addCleanup(attachment.close)
+        with self.assertRaises(CheckFailure):
+            await invoke('roles')
+
+        async def reset_name_permission():
+            ctx.interaction.data = {'options': [{'name': 'command-role', 'options': [
+                {'name': 'command', 'type': 3, 'value': 'f-export names'},
+                {'name': 'action', 'type': 3, 'value': 'reset'},
+            ]}]}
+            await commands['f-admin-settings'].invoke(ctx)
+
+        with self.assertRaises(CheckFailure):
+            await reset_name_permission()
+        self.assertEqual(store.roles(123, 'f-get-participant-name'), [40])
+        user.guild_permissions = Permissions(administrator=True)
+        await reset_name_permission()
+        self.assertIsNone(store.roles(123, 'f-get-participant-name'))
+        user.guild_permissions = Permissions(manage_guild=True)
+        attachment = (await invoke('names')).kwargs['file']
+        self.addCleanup(attachment.close)
+
+    async def test_auto_schedule_preserves_public_reads_and_legacy_role_policies(self):
+        await self.app.fetch()
+        bot = create_bot(config=self.config, data_dir=self.directory)
+        self.addAsyncCleanup(bot.close)
+        bot.application.states = self.app.states
+        bot.application.get_schedule = AsyncMock(return_value=[])
+        scheduler = SimpleNamespace(refresh=AsyncMock(), close=AsyncMock())
+        bot.application.schedulers[123] = scheduler
+        schedule = next(command for command in bot.pending_application_commands if command.name == 'f-auto-schedule')
+        user = SimpleNamespace(id=777, guild_permissions=Permissions(), roles=[])
+        ctx = SimpleNamespace(bot=bot, guild=self.guild, author=user, interaction=SimpleNamespace(),
+                              respond=AsyncMock(), defer=AsyncMock())
+
+        async def invoke(name):
+            ctx.interaction.data = {'options': [{'name': name}]}
+            await schedule.invoke(ctx)
+
+        await invoke('list')
+        self.assertIn('取得済みの時刻表', message_text(ctx.respond.await_args))
+        bot.application.get_schedule.assert_not_awaited()
+        await invoke('forces')
+        bot.application.get_schedule.assert_awaited_once()
+        for action in ('settings', 'force-name', 'refresh'):
+            with self.subTest(action=action), self.assertRaises(CheckFailure):
+                await invoke(action)
+        scheduler.refresh.assert_not_awaited()
+        user.guild_permissions.manage_guild = True
+        await invoke('settings')
+        self.assertIn('view', ctx.respond.await_args.kwargs)
+
+        store = CommandRoleStore(self.directory / 'party_command_roles.json')
+        store.update(123, 'f-auto-schedule', 'allow', 40)
+        store.update(123, 'f-schedule-list', 'allow', 50)
+        with self.assertRaises(CheckFailure):
+            await invoke('settings')
+        store.update(123, 'f-force-name', 'allow', 60)
+        store.update(123, 'f-timetable', 'allow', 30)
+        user.guild_permissions.manage_guild = False
+        user.roles = [self.roles[40]]
+        await invoke('settings')
+        with self.assertRaises(CheckFailure):
+            await invoke('list')
+        user.roles = [self.roles[50]]
+        await invoke('list')
+        with self.assertRaises(CheckFailure):
+            await invoke('settings')
+        user.roles = [self.roles[60]]
+        await invoke('force-name')
+        self.assertIn('兵団ID', message_text(ctx.respond.await_args))
+        with self.assertRaises(CheckFailure):
+            await invoke('refresh')
+        user.roles = [self.roles[30]]
+        await invoke('refresh')
+        scheduler.refresh.assert_awaited_once()
+        with self.assertRaises(CheckFailure):
+            await invoke('force-name')
 
     async def test_fetch_prefers_canonical_config_keys(self):
         configs = json.loads(self.config.read_text(encoding='utf-8'))
@@ -249,32 +386,57 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         popen.assert_called_once()
         self.client.close.assert_awaited_once()
 
-    async def test_restart_command_offers_choices_for_discord_authorized_user(self):
-        from party_bot.commands import register_slash_commands
+    async def test_bot_maintenance_subcommands_use_separate_legacy_role_policies(self):
         from party_bot.ui.views import RebootView
 
         await self.app.fetch()
-        bot = create_bot()
+        bot = create_bot(config=self.config, data_dir=self.directory)
         self.addAsyncCleanup(bot.close)
-        bot.pending_application_commands.clear()
-        register_slash_commands(bot, self.app)
-        command = next(c for c in bot.pending_application_commands if c.name == 'f-restart')
-        ctx = SimpleNamespace(guild=self.guild, author=SimpleNamespace(
-            id=42, guild_permissions=SimpleNamespace(manage_guild=True)), respond=AsyncMock())
+        bot.application.states = self.app.states
+        bot.application.factories = self.app.factories
+        group = next(command for command in bot.pending_application_commands if command.name == 'f-bot')
+        user = SimpleNamespace(id=42, guild_permissions=Permissions(), roles=[self.roles[40]])
+        ctx = SimpleNamespace(bot=bot, guild=self.guild, author=user, interaction=SimpleNamespace(),
+                              respond=AsyncMock(), defer=AsyncMock())
+
+        async def invoke(action):
+            ctx.interaction.data = {'options': [{'name': action}]}
+            await group.invoke(ctx)
+
+        policies = self.app.command_roles
+        policies.update(123, 'f-restart', 'allow', 40)
+        policies.update(123, 'f-fetch', 'allow', 50)
+        policies.update(123, 'f-stop', 'allow', 60)
         with patch('party_bot.main.subprocess.Popen') as popen:
-            await command.callback(ctx)
+            await invoke('restart')
         popen.assert_not_called()
-        view = ctx.respond.call_args.kwargs['view']
+        view = ctx.respond.await_args.kwargs['view']
         self.addCleanup(view.stop)
         self.assertIsInstance(view, RebootView)
         self.assertEqual({button.label for button in view.children},
                          {'全イベント終了後に再起動', 'すぐに再起動', '安定版再起動'})
-        self.assertTrue(ctx.respond.call_args.kwargs['ephemeral'])
-        ctx.respond.reset_mock()
-        ctx.author.guild_permissions.manage_guild = False
-        await command.callback(ctx)
-        self.assertIsInstance(ctx.respond.call_args.kwargs['view'], RebootView)
-        ctx.respond.call_args.kwargs['view'].stop()
+        self.assertTrue(ctx.respond.await_args.kwargs['ephemeral'])
+
+        with patch.object(bot.application, 'fetch', new_callable=AsyncMock) as reload_config, \
+                patch.object(bot.application.loop, 'cancel') as cancel_loop, \
+                patch.object(bot, 'close', new_callable=AsyncMock) as close:
+            for action in ('reload', 'stop'):
+                with self.subTest(action=action), self.assertRaises(CheckFailure):
+                    await invoke(action)
+            reload_config.assert_not_awaited()
+            close.assert_not_awaited()
+
+            user.roles = [self.roles[50]]
+            await invoke('reload')
+            reload_config.assert_awaited_once_with()
+            self.assertIn('サーバー設定を再取得しました', message_text(ctx.respond.await_args))
+            with self.assertRaises(CheckFailure):
+                await invoke('stop')
+
+            user.roles = [self.roles[60]]
+            await invoke('stop')
+            cancel_loop.assert_called_once_with()
+            close.assert_awaited_once_with()
 
     async def test_reboot_launch_failure_keeps_bot_open_and_allows_retry(self):
         with patch('party_bot.main.subprocess.Popen', side_effect=OSError('launch failed')):
@@ -394,10 +556,10 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_bot_registers_commands_without_role_management(self):
         bot = create_bot()
-        names = {command.name for command in bot.pending_application_commands}
-        self.assertTrue({'f-force', 'f-forces', 'f-formation', 'f-fetch'} <= names)
-        self.assertNotIn('role-settings', names)
-        command = next(c for c in bot.pending_application_commands if c.name == 'f-formation')
+        commands = {command.name: command for command in bot.pending_application_commands}
+        self.assertTrue({'f-auto-schedule', 'f-events', 'f-bot', 'f-admin-settings'} <= commands.keys())
+        self.assertNotIn('role-settings', commands)
+        command = next(c for c in commands['f-events'].subcommands if c.name == 'create')
         self.assertEqual([(option.name, option.required) for option in command.options],
                          [('title', False), ('starts_at', False), ('recruitment_text', False),
                           ('channel', False), ('formation_before', False), ('recruit_before', False), ('remind_before', False),
@@ -405,7 +567,7 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
                           ('create_feedback_threads', False)])
         await bot.close()
 
-    async def formation_command(self, *, operator=True):
+    async def formation_command(self):
         await self.app.fetch()
         bot = create_bot()
         self.addAsyncCleanup(bot.close)
@@ -413,9 +575,10 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         # Bind the real commands to the configured, isolated application.
         bot.pending_application_commands.clear()
         register_slash_commands(bot, self.app)
-        command = next(c for c in bot.pending_application_commands if c.name == 'f-formation')
+        group = next(c for c in bot.pending_application_commands if c.name == 'f-events')
+        command = next(c for c in group.subcommands if c.name == 'create')
         ctx = SimpleNamespace(guild=self.guild, author=SimpleNamespace(
-            guild_permissions=SimpleNamespace(manage_guild=operator)), respond=AsyncMock(), defer=AsyncMock())
+            guild_permissions=Permissions(manage_guild=True)), respond=AsyncMock(), defer=AsyncMock())
         return command, ctx
 
     async def test_formation_creates_named_event_at_requested_time_and_survives_refresh(self):
@@ -488,11 +651,34 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
                 ctx.respond.assert_awaited_once()
                 self.assertTrue(ctx.respond.call_args.kwargs['ephemeral'])
 
-    async def test_formation_accepts_discord_authorized_non_manager(self):
-        command, ctx = await self.formation_command(operator=False)
-        await command.callback(ctx, title='周回', starts_at='2030-01-02 21:00')
+    async def test_events_create_inherits_legacy_permission_without_granting_other_actions(self):
+        await self.app.fetch()
+        bot = create_bot(config=self.config, data_dir=self.directory)
+        self.addAsyncCleanup(bot.close)
+        bot.application.states = self.app.states
+        group = next(command for command in bot.pending_application_commands if command.name == 'f-events')
+        user = SimpleNamespace(id=777, guild_permissions=Permissions(), roles=[self.roles[40]])
+        ctx = SimpleNamespace(bot=bot, guild=self.guild, author=user, interaction=SimpleNamespace(),
+                              respond=AsyncMock(), defer=AsyncMock())
+
+        async def invoke(action, **values):
+            options = [{'name': key, 'type': 3, 'value': value} for key, value in values.items()]
+            ctx.interaction.data = {'options': [{'name': action, 'options': options}]}
+            await group.invoke(ctx)
+
+        with self.assertRaises(CheckFailure):
+            await invoke('create')
+        self.app.command_roles.update(123, 'f-formation', 'allow', 40)
+        await invoke('create')
+        self.assertIn('view', ctx.respond.await_args.kwargs)
+        self.assertEqual(self.app.states[123].events, [])
+        with self.assertRaises(CheckFailure):
+            await invoke('list')
+
+        with patch('party_bot.commands.now_jst', return_value=datetime(2030, 1, 1, 12)):
+            await invoke('create', title='周回', starts_at='2030-01-02 21:00')
         self.assertEqual(len(self.app.states[123].events), 1)
-        ctx.respond.assert_awaited_once()
+        self.assertEqual(self.app.states[123].events[0].title, '周回')
 
     async def test_force_command_persists_selection_and_preserves_live_events(self):
         from party_bot.commands import register_slash_commands
@@ -506,7 +692,8 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.app.get_schedule = AsyncMock(return_value=[DefenseScheduleEntry(starts_at, 2, False)])
         bot = discord.Bot()
         register_slash_commands(bot, self.app)
-        command = next(c for c in bot.pending_application_commands if c.name == 'f-force')
+        group = next(c for c in bot.pending_application_commands if c.name == 'f-auto-schedule')
+        command = next(c for c in group.subcommands if c.name == 'force')
         ctx = SimpleNamespace(guild=self.guild, author=SimpleNamespace(
             guild_permissions=SimpleNamespace(manage_guild=True)),
             respond=AsyncMock(), defer=AsyncMock())
@@ -519,23 +706,31 @@ class ApplicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state.events, [live])
         await bot.close()
 
-    async def test_force_command_accepts_discord_authorized_non_manager(self):
-        from party_bot.commands import register_slash_commands
-        import discord
-
+    async def test_force_subcommand_inherits_legacy_permission(self):
         await self.app.fetch()
-        self.app.get_schedule = AsyncMock(return_value=[
+        bot = create_bot(config=self.config, data_dir=self.directory, selections=self.app.selections_path)
+        self.addAsyncCleanup(bot.close)
+        bot.application.states = self.app.states
+        bot.application.get_schedule = AsyncMock(return_value=[
             DefenseScheduleEntry(now_jst() + timedelta(hours=2), 2, False)])
-        bot = discord.Bot()
-        register_slash_commands(bot, self.app)
-        command = next(c for c in bot.pending_application_commands if c.name == 'f-force')
-        ctx = SimpleNamespace(guild=self.guild, author=SimpleNamespace(
-            guild_permissions=SimpleNamespace(manage_guild=False)), respond=AsyncMock(), defer=AsyncMock())
-        await command.callback(ctx, force_id=2)
+        group = next(command for command in bot.pending_application_commands if command.name == 'f-auto-schedule')
+        user = SimpleNamespace(guild_permissions=Permissions(), roles=[self.roles[40]])
+        ctx = SimpleNamespace(bot=bot, guild=self.guild, author=user, interaction=SimpleNamespace(),
+                              respond=AsyncMock(), defer=AsyncMock())
+
+        async def invoke():
+            ctx.interaction.data = {'options': [{'name': 'force', 'options': [
+                {'name': 'force_id', 'type': 4, 'value': 2},
+            ]}]}
+            await group.invoke(ctx)
+
+        with self.assertRaises(CheckFailure):
+            await invoke()
+        bot.application.get_schedule.assert_not_awaited()
+        self.app.command_roles.update(123, 'f-force', 'allow', 40)
+        await invoke()
         self.assertEqual(self.app.states[123].selected_force_ids, {2})
-        ctx.respond.assert_awaited_once()
         self.assertTrue(self.app.selections_path.exists())
-        await bot.close()
 
 
 class ImportTests(unittest.TestCase):

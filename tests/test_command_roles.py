@@ -26,8 +26,13 @@ class CommandRoleTests(unittest.IsolatedAsyncioTestCase):
         async def public(ctx):
             pass
 
-        self.edit, self.public = edit, public
-        self.store = install_command_roles(self.bot, path=self.path, name='command-role')
+        @self.bot.slash_command(name='settings', default_member_permissions=discord.Permissions(administrator=True))
+        async def settings(ctx):
+            pass
+
+        self.edit, self.public, self.settings = edit, public, settings
+        self.store = install_command_roles(self.bot, store=CommandRoleStore(self.path), name='command-role',
+                                           administrator_only=('settings',))
         self.manager = self.bot.pending_application_commands[-1]
         self.ctx = SimpleNamespace(guild=SimpleNamespace(id=10), command=edit,
                                    author=SimpleNamespace(guild_permissions=discord.Permissions(), roles=[]),
@@ -78,6 +83,17 @@ class CommandRoleTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.path.exists())
         self.store.update(10, self.manager.name, 'allow', 50)
         self.ctx.command = self.manager
+        self.assertFalse(await self.check())
+
+    async def test_administrator_only_commands_cannot_be_delegated(self):
+        self.ctx.author.guild_permissions.administrator = True
+        await self.configure('allow', self.role, 'settings')
+        self.assertFalse(self.path.exists())
+        self.ctx.command = self.settings
+        self.assertTrue(await self.check())
+        self.store.update(10, 'settings', 'allow', 50)
+        self.ctx.author.guild_permissions.administrator = False
+        self.ctx.author.roles = [self.role]
         self.assertFalse(await self.check())
 
     async def test_validation_and_show_do_not_write(self):
