@@ -49,6 +49,10 @@ def feedback_thread_title(event, party_numbers, count=None):
     return f"{prefix}{title}{suffix}"
 
 
+def feedback_post_content(title):
+    return f"**{markdownEsc(title)}**"
+
+
 def feedback_forum_tag(channel, tag_id):
     if tag_id is None:
         if channel.flags.require_tag:
@@ -164,7 +168,7 @@ async def post_party_feedback(guild, event):
                 thread = await channel.create_thread(name=title, **first_message,
                                                      applied_tags=[tag] if tag else [], allowed_mentions=mentions)
             else:
-                starter = await channel.send(f"**{markdownEsc(title)}**", allowed_mentions=mentions)
+                starter = await channel.send(feedback_post_content(title), allowed_mentions=mentions)
                 thread = await starter.create_thread(name=title)
             event.feedback_threads[thread.id] = party_numbers
             event.checkpoint()

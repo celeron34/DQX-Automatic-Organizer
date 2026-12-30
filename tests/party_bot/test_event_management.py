@@ -244,9 +244,12 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
                  send=AsyncMock(), edit=AsyncMock())
             for number in (1, 2)
         ]
-        starters = [SimpleNamespace(create_thread=AsyncMock(return_value=thread))
+        for thread in feedback_threads:
+            thread.parent = destination
+        starters = [SimpleNamespace(create_thread=AsyncMock(return_value=thread), edit=AsyncMock())
                     for thread in feedback_threads]
         destination.send = AsyncMock(side_effect=starters)
+        destination.get_partial_message.side_effect = dict(zip((41, 42), starters)).__getitem__
         event = await self.create(create_feedback_threads=True)
         view, user = await self.admin_settings()
         interaction = settings_interaction(self.guild, user)
@@ -257,7 +260,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
                                  fetch_message=AsyncMock(return_value=SimpleNamespace(content=custom_guide)))
         await select_setting(view, interaction, 'feedback-message')
         await import_feedback(view, interaction, 'https://discord.com/channels/123/12/22')
-        event.definition.title = '防' * 100
+        event.definition.title = '*' + '防' * 99
         state = self.app.states[123]
         context = self.app.party_context(state, event)
         role = self.roles[10]
@@ -307,12 +310,29 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         ctx.channel.edit.assert_not_awaited()
         ctx.defer.assert_not_awaited()
         ctx.channel = feedback_threads[1]
+        await command.callback(ctx, count=0)
         await command.callback(ctx, count=7)
         await command.callback(ctx, count=12)
         titles = [call.kwargs['name'] for call in ctx.channel.edit.await_args_list]
-        self.assertEqual([title.rsplit('｜', 1)[-1] for title in titles], ['7周', '12周'])
+        self.assertEqual([title.rsplit('｜', 1)[-1] for title in titles], ['0周', '7周', '12周'])
         self.assertTrue(titles[-1].endswith('パーティ2｜12周'))
         self.assertLessEqual(len(titles[-1]), 100)
+        self.assertEqual([call.args for call in destination.get_partial_message.call_args_list], [(42,)] * 3)
+        starters[0].edit.assert_not_awaited()
+        self.assertEqual([call.kwargs['content'] for call in starters[1].edit.await_args_list],
+                         ['**' + title.replace('*', r'\*') + '**' for title in titles])
+        for call in starters[1].edit.await_args_list:
+            self.assertEqual(call.kwargs['allowed_mentions'].to_dict()['parse'], [])
+
+        starters[1].edit.side_effect = discord.HTTPException(SimpleNamespace(status=403, reason='Forbidden'), '')
+        with self.assertLogs(level='ERROR'):
+            await command.callback(ctx, count=13)
+        self.assertTrue(ctx.channel.edit.await_args.kwargs['name'].endswith('｜13周'))
+        self.assertIn('元の投稿を更新できませんでした', ctx.respond.await_args.args[0])
+        starters[1].edit.side_effect = None
+        await command.callback(ctx, count=13)
+        self.assertTrue(starters[1].edit.await_args.kwargs['content'].endswith('｜13周**'))
+        self.assertIn('13 周', ctx.respond.await_args.args[0])
 
     async def test_allied_parties_share_a_tagged_forum_post_and_round_count(self):
         config = json.loads(self.config.read_text(encoding='utf-8'))
@@ -324,6 +344,7 @@ class EventManagementTests(unittest.IsolatedAsyncioTestCase):
         destination = self.channels[11] = Mock(
             spec=discord.ForumChannel, id=11, get_tag=Mock(return_value=tag),
             flags=SimpleNamespace(require_tag=True), create_thread=AsyncMock(return_value=feedback))
+        feedback.parent = destination
         event = await self.create(create_feedback_threads=True, light_party_limit=50)
         state = self.app.states[123]
         role = self.roles[10]

@@ -9,7 +9,7 @@ from typing import Union
 import discord
 from bot_common.messages import message_box
 from .events.definition import EventDefinition
-from .events.feedback import feedback_thread_title, validate_feedback_destination
+from .events.feedback import feedback_post_content, feedback_thread_title, validate_feedback_destination
 from .services.auto_schedule import MAX_REFRESH_HOURS
 from .services.defense_schedule import now_jst
 from .services.settings import ChannelSetting, force_label
@@ -485,7 +485,7 @@ def register_slash_commands(client, app):
         view = AdminSettingsView(app, state, ctx.author.id, validate_channel_setting)
         await ctx.respond(**view.payload(), view=view, ephemeral=True)
 
-    @client.slash_command(name="f-rounds", description="感想スレッドのタイトルに周回数を登録・修正")
+    @client.slash_command(name="f-rounds", description="感想スレッドと投稿に周回数を登録・修正")
     async def rounds(ctx: discord.ApplicationContext,
                      count: discord.Option(int, description="周回数", min_value=0)):
         state = await state_for(ctx)
@@ -501,14 +501,26 @@ def register_slash_commands(client, app):
             await event_error(ctx, "周回数は0以上で指定してください")
             return
         await ctx.defer(ephemeral=True)
+        renamed = False
         try:
             async with event.interaction_lock:
-                await channel.edit(name=feedback_thread_title(event, event.feedback_threads[thread_id], count))
+                title = feedback_thread_title(event, event.feedback_threads[thread_id], count)
+                await channel.edit(name=title)
+                renamed = True
+                parent = channel.parent or await state.GUILD.fetch_channel(channel.parent_id)
+                if isinstance(parent, discord.TextChannel):
+                    # A public thread created from a message has the same ID as its starter.
+                    starter = parent.get_partial_message(thread_id)
+                    await starter.edit(content=feedback_post_content(title),
+                                       allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
-            logging.exception("Could not rename feedback thread %s", channel.id)
-            await event_error(ctx, "感想スレッドのタイトルを更新できませんでした")
+            logging.exception("Could not update feedback thread or post %s", channel.id)
+            if renamed:
+                await event_error(ctx, "スレッド名は更新しましたが、元の投稿を更新できませんでした。再実行してください")
+            else:
+                await event_error(ctx, "感想スレッドのタイトルを更新できませんでした")
             return
-        await ctx.respond(f"タイトルに {count} 周を登録しました", ephemeral=True)
+        await ctx.respond(f"周回数を {count} 周に更新しました", ephemeral=True)
 
     def ensure_current_event(state, event):
         if not any(item is event for item in state.events):
