@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 import discord
+from bot_common.command_log import post_command_log, respond_command_error
 from bot_common.commands import CommandSyncBot
 from bot_common.permissions import CommandRoleStore, install_command_roles
 from bot_common.messages import message_box
@@ -39,7 +40,7 @@ class RoleBotApplication:
 
     async def restart(self, ctx):
         if self._restarting:
-            await ctx.respond('ロールBotは再起動中です', ephemeral=True)
+            await respond_command_error(ctx, 'ロールBotは再起動中です')
             return
         self._restarting = True
         try:
@@ -48,7 +49,13 @@ class RoleBotApplication:
         except Exception:
             self._restarting = False
             raise
+        await post_command_log(ctx)
         await self.bot.close()
+
+    def development_channel(self, guild):
+        config = self.guild_configs.get(guild.id, {})
+        channel_id = config.get('channels', {}).get('develop')
+        return guild.get_channel(int(channel_id)) if channel_id else None
 
     def make_view(self, guild_id):
         guild = self.bot.get_guild(guild_id)
@@ -124,6 +131,7 @@ def create_bot(config_path='IDs.json', *, guild_configs=None, cli_args=()):
     application = RoleBotApplication(bot, guild_configs, cli_args=cli_args)
     bot.application = application
     bot.command_guild_ids = lambda: list(application.guild_configs)
+    bot.command_log_channel = application.development_channel
     bot.add_listener(application.on_ready, 'on_ready')
     bot.add_listener(application.on_raw_message_delete, 'on_raw_message_delete')
     register_commands(bot, application)

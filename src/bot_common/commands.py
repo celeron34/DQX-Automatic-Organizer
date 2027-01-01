@@ -4,13 +4,27 @@ import logging
 
 import discord
 
+from .command_log import post_command_log, slash_command_details
+
 
 class CommandSyncBot(discord.Bot):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, auto_sync_commands=False, **kwargs)
         self.command_guild_ids = lambda: []
+        self.command_log_channel = lambda guild: None
         self._command_sync_task = None
         self._commands_synced = False
+
+    async def invoke_application_command(self, ctx):
+        if ctx.guild is not None and isinstance(ctx.command, (discord.SlashCommand, discord.SlashCommandGroup)):
+            ctx._command_log_details = slash_command_details(ctx.interaction.data)
+        try:
+            await super().invoke_application_command(ctx)
+        except (Exception, asyncio.CancelledError):
+            ctx.command_failed = True
+            raise
+        finally:
+            await post_command_log(ctx)
 
     async def on_connect(self):
         if self._command_sync_task is None or self._command_sync_task.done():

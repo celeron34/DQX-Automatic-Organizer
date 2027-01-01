@@ -88,6 +88,10 @@ class PartyApplication:
             raise ValueError("設定済みのサーバー内で実行してください")
         return state
 
+    def development_channel(self, guild):
+        state = self.states.get(guild.id)
+        return state.DEV_CH if state is not None else None
+
     async def fetch(self):
         configs = json.loads(self.config.read_text(encoding="utf-8"))
         selections = load_selections(self.selections_path)
@@ -120,6 +124,8 @@ class PartyApplication:
                         setting = ChannelSetting(channels.get(target), info.get("party_feedback_tag_id"))
                     elif target == "recruit-log":
                         setting = ChannelSetting(getCompatibleConfigValue(channels, target, "recluit-log"))
+                    elif target == "develop":
+                        setting = ChannelSetting(channels.get(target))
                     else:
                         setting = ChannelSetting(channels[target])
                 channel = self.client.get_channel(setting.channel_id) if attribute and setting.channel_id else None
@@ -413,6 +419,7 @@ def create_bot(**options):
     app = PartyApplication(client, **options)
     client.application = app
     client.command_guild_ids = lambda: [info['guildID'] for info in json.loads(app.config.read_text(encoding='utf-8'))]
+    client.command_log_channel = app.development_channel
     for handler in (app.on_ready, app.on_raw_reaction_add, app.on_raw_reaction_remove):
         client.event(handler)
     admin_group = register_slash_commands(client, app)

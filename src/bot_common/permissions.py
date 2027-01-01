@@ -5,6 +5,8 @@ from pathlib import Path
 
 import discord
 
+from .command_log import respond_command_error
+
 
 class CommandRoleStore:
     def __init__(self, path, *, storage_keys=None):
@@ -109,24 +111,24 @@ def install_command_roles(bot, *, store, name, administrator_only=(), group=None
     ):
         # Keep this guard even when invoked outside the normal dispatch path.
         if ctx.guild is None or not ctx.author.guild_permissions.administrator:
-            await ctx.respond('サーバー内で管理者が実行してください', ephemeral=True)
+            await respond_command_error(ctx, 'サーバー内で管理者が実行してください')
             return
         if ctx.guild.id not in {int(value) for value in bot.command_guild_ids()}:
-            await ctx.respond('このサーバーは設定されていません', ephemeral=True)
+            await respond_command_error(ctx, 'このサーバーは設定されていません')
             return
         command = command.lstrip('/')
         if command not in defaults:
-            await ctx.respond('対象コマンドが見つかりません', ephemeral=True)
+            await respond_command_error(ctx, '対象コマンドが見つかりません')
             return
         if action not in ('show', 'allow', 'remove', 'reset'):
-            await ctx.respond('操作が不正です', ephemeral=True)
+            await respond_command_error(ctx, '操作が不正です')
             return
         if action in ('allow', 'remove'):
             if role is None or role.guild.id != ctx.guild.id or role.is_default() or role.managed:
-                await ctx.respond('同じサーバーの通常のロールを指定してください', ephemeral=True)
+                await respond_command_error(ctx, '同じサーバーの通常のロールを指定してください')
                 return
         elif role is not None:
-            await ctx.respond('ロールは allow・remove のときだけ指定してください', ephemeral=True)
+            await respond_command_error(ctx, 'ロールは allow・remove のときだけ指定してください')
             return
         try:
             if action != 'show':
@@ -134,7 +136,7 @@ def install_command_roles(bot, *, store, name, administrator_only=(), group=None
             roles = store.roles(ctx.guild.id, command)
         except (OSError, ValueError):
             logging.exception('Could not read or save command role permissions')
-            await ctx.respond('コマンド権限の読み込み・保存に失敗しました', ephemeral=True)
+            await respond_command_error(ctx, 'コマンド権限の読み込み・保存に失敗しました')
             return
         if roles is None:
             required = defaults[command]

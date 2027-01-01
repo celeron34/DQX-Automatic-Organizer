@@ -7,6 +7,7 @@ import logging
 from typing import Union
 
 import discord
+from bot_common.command_log import post_command_log, respond_command_error
 from bot_common.messages import message_box
 from .events.definition import EventDefinition
 from .events.feedback import feedback_post_content, feedback_thread_title, validate_feedback_destination
@@ -143,17 +144,17 @@ def register_slash_commands(client, app):
         return matches[0]
 
     async def event_error(ctx, error):
-        await ctx.respond(str(error), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await respond_command_error(ctx, error, allowed_mentions=discord.AllowedMentions.none())
 
     async def state_for(ctx):
         # Discord enforces command permissions, including role/user overrides.
         if ctx.guild is None:
-            await ctx.respond("設定済みのサーバー内で実行してください", ephemeral=True)
+            await respond_command_error(ctx, "設定済みのサーバー内で実行してください")
             return None
         try:
             return app.state_for(ctx)
         except ValueError as error:
-            await ctx.respond(str(error), ephemeral=True)
+            await respond_command_error(ctx, error)
             return None
 
     schedule = client.create_group(AUTO_SCHEDULE_COMMAND, "自動募集の設定・兵団名・時刻表の確認と更新")
@@ -312,14 +313,15 @@ def register_slash_commands(client, app):
             await event_error(ctx, "兵団IDは force_ids で管理されています。/f-auto-schedule settings で変更してください（IDs.json の初期値は /f-bot reload で再読み込み）")
             return
         if force_id < 0:
-            await ctx.respond("兵団IDは0以上で指定してください", ephemeral=True)
+            await respond_command_error(ctx, "兵団IDは0以上で指定してください")
             return
         await ctx.defer(ephemeral=True)
         target = None if force_id == 0 else force_id
         entries = await app.get_schedule()
         available = {None if entry.is_all_forces else entry.force_id for entry in entries}
         if enabled and target not in available:
-            await ctx.respond("現在の時刻表にない兵団です。/f-auto-schedule forces で確認してください")
+            await respond_command_error(ctx, "現在の時刻表にない兵団です。/f-auto-schedule forces で確認してください",
+                                        ephemeral=False)
             return
         previous = set(state.selected_force_ids)
         if enabled:
@@ -808,6 +810,7 @@ def register_slash_commands(client, app):
         if await state_for(ctx) is None:
             return
         await ctx.respond("パーティBotを停止します")
+        await post_command_log(ctx)
         app.loop.cancel()
         await client.close()
 
@@ -815,7 +818,7 @@ def register_slash_commands(client, app):
     async def rand(ctx: discord.ApplicationContext, min: int, max: int):
         from random import randint
         if min > max:
-            await ctx.respond("最小値は最大値以下にしてください", ephemeral=True)
+            await respond_command_error(ctx, "最小値は最大値以下にしてください")
             return
         await ctx.respond(f"{min}-{max} > {randint(min, max)}")
 
