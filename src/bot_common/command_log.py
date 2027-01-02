@@ -1,6 +1,7 @@
 """Send slash command results to the guild's development channel."""
 
 from datetime import timedelta, timezone
+import io
 import json
 import logging
 
@@ -8,6 +9,9 @@ import discord
 
 
 JST = timezone(timedelta(hours=9), 'JST')
+MAX_MESSAGE_UTF16_BYTES = 4000
+LINE_BREAKS = str.maketrans({'\n': r'\n', '\r': r'\r', '\u0085': r'\u0085',
+                             '\u2028': r'\u2028', '\u2029': r'\u2029'})
 SUBCOMMAND_TYPES = (discord.SlashCommandOptionType.sub_command.value,
                     discord.SlashCommandOptionType.sub_command_group.value)
 
@@ -41,23 +45,29 @@ async def post_command_log(ctx):
             return
         executed_at = discord.utils.snowflake_time(ctx.interaction.id).astimezone(JST)
         escape = discord.utils.escape_markdown
-        nickname = getattr(ctx.author, 'nick', None)
+        username = escape(ctx.author.name.translate(LINE_BREAKS))
+        nickname = escape((getattr(ctx.author, 'nick', None) or 'なし').translate(LINE_BREAKS))
         outcome = '失敗' if getattr(ctx, 'command_failed', False) else '成功'
-        argument_text = escape(json.dumps(arguments, ensure_ascii=False)) if arguments else 'なし'
-        content = (
-            f'**コマンドログ｜{outcome}**\n'
-            f'実行時刻：{executed_at:%Y-%m-%d %H:%M:%S %Z}\n'
-            f'ユーザー名：{escape(ctx.author.name)}\n'
-            f'ニックネーム：{escape(nickname) if nickname is not None else "なし"}\n'
-            f'コマンド：{command}\n'
-            f'引数：{argument_text}'
-        )
-        # Keep the full argument values within Discord's message length limit.
-        if len(content.encode('utf-16-le')) <= 4000:
-            chunks = [content]
-        else:
-            chunks = [content[offset:offset + 1000] for offset in range(0, len(content), 1000)]
-        for chunk in chunks:
-            await channel.send(chunk, allowed_mentions=discord.AllowedMentions.none(), suppress=True)
+        argument_json = json.dumps(arguments, ensure_ascii=False, separators=(',', ':'))
+        argument_text = escape(argument_json.translate(LINE_BREAKS))
+        prefix = f'[{executed_at:%Y-%m-%d %H:%M:%S %Z}] {outcome} | {username}（{nickname}） | {command} | '
+        content = prefix + argument_text
+        send_options = {'allowed_mentions': discord.AllowedMentions.none(), 'suppress': True}
+        if len(content.encode('utf-16-le')) <= MAX_MESSAGE_UTF16_BYTES:
+            await channel.send(content, **send_options)
+            return
+
+        # Keep one log line per invocation even when the arguments need an attachment.
+        with io.BytesIO(argument_json.encode('utf-8')) as stream:
+            attachment = discord.File(stream, filename='command-arguments.json')
+            try:
+                await channel.send(prefix + '（引数は添付ファイル）', file=attachment, **send_options)
+            except discord.Forbidden:
+                suffix = '…（引数の全文を添付できませんでした）'
+                remaining = MAX_MESSAGE_UTF16_BYTES - len((prefix + suffix).encode('utf-16-le'))
+                preview = argument_text.encode('utf-16-le')[:remaining].decode('utf-16-le', errors='ignore')
+                await channel.send(prefix + preview + suffix, **send_options)
+            finally:
+                attachment.close()
     except Exception:
         logging.exception('Could not post slash command log: guild=%s command=%s', ctx.guild.id, command)

@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import json
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -22,6 +23,10 @@ class CommandLogTests(unittest.IsolatedAsyncioTestCase):
         self.party.application.states[self.guild.id] = SimpleNamespace(GUILD=self.guild, DEV_CH=self.channel)
         self.addAsyncCleanup(self.party.close)
 
+        @self.party.slash_command(name='test-arguments')
+        async def accept_text(ctx, text: str):
+            await ctx.respond('received')
+
     async def invoke(self, bot, name, *, options=(), subcommand=None):
         if subcommand:
             options = [{'name': subcommand, 'type': 1, 'options': list(options)}]
@@ -43,16 +48,15 @@ class CommandLogTests(unittest.IsolatedAsyncioTestCase):
     async def test_group_command_logs_the_invocation_and_supplied_arguments(self):
         await self.invoke(self.party, 'f-template', subcommand='list',
                           options=[{'name': 'page', 'type': 4, 'value': 1}])
-        content = self.posted_content()
-        for expected in ('成功', '2027-01-01 00:00:00 JST', 'user\\_name', 'サーバー名',
-                         '/f-template list', '"page": 1'):
-            self.assertIn(expected, content)
+        self.assertEqual(self.posted_content(),
+                         '[2027-01-01 00:00:00 JST] 成功 | user\\_name（サーバー名） | /f-template list | {"page":1}')
         self.assertEqual(self.channel.send.await_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
 
     async def test_handled_validation_error_logs_failure(self):
         await self.invoke(self.party, 'f-rand', options=[{'name': 'min', 'type': 4, 'value': 2},
                                                         {'name': 'max', 'type': 4, 'value': 1}])
-        self.assertIn('失敗', self.posted_content())
+        self.assertEqual(self.posted_content(),
+                         '[2027-01-01 00:00:00 JST] 失敗 | user\\_name（サーバー名） | /f-rand | {"min":2,"max":1}')
 
     async def test_permission_denial_logs_failure_with_full_command_name(self):
         self.author.guild_permissions = discord.Permissions.none()
@@ -78,9 +82,8 @@ class CommandLogTests(unittest.IsolatedAsyncioTestCase):
         with patch('role_bot.main.subprocess.Popen', side_effect=OSError('restart failed')):
             await self.invoke(role, 'role-restart')
         self.guild.get_channel.assert_called_once_with(456)
-        content = self.posted_content()
-        for expected in ('失敗', '/role-restart', 'ニックネーム：なし', '引数：なし'):
-            self.assertIn(expected, content)
+        self.assertEqual(self.posted_content(),
+                         '[2027-01-01 00:00:00 JST] 失敗 | user\\_name（なし） | /role-restart | {}')
 
     async def test_unavailable_or_cross_guild_destination_does_not_interrupt_commands(self):
         state = self.party.application.states[self.guild.id]
@@ -97,16 +100,38 @@ class CommandLogTests(unittest.IsolatedAsyncioTestCase):
             await self.invoke(self.party, 'f-template', subcommand='list')
         self.assertIn('/f-template list', logs.output[0])
 
-    async def test_long_arguments_are_logged_in_full_without_notifications(self):
-        @self.party.slash_command(name='test-arguments')
-        async def accept_text(ctx, text: str):
-            await ctx.respond('received')
-
-        value = '🎮' * 1100 + '@everyone'
+    async def test_multiline_arguments_and_nickname_stay_on_one_line(self):
+        self.author.nick = 'サーバー\n名'
+        value = 'first\nsecond\u2028third @everyone'
         await self.invoke(self.party, 'test-arguments', options=[{'name': 'text', 'type': 3, 'value': value}])
-        posts = self.channel.send.await_args_list
-        self.assertGreater(len(posts), 1)
-        for post in posts:
-            self.assertLessEqual(len(post.args[0].encode('utf-16-le')), 4000)
-            self.assertEqual(post.kwargs['allowed_mentions'].to_dict(), {'parse': []})
-        self.assertIn(value, ''.join(post.args[0] for post in posts))
+        content = self.posted_content()
+        self.assertEqual(content.splitlines(), [content])
+        self.assertIn(r'サーバー\\n名', content)
+        self.assertTrue(content.endswith(r'{"text":"first\\nsecond\\u2028third @everyone"}'))
+        self.assertEqual(self.channel.send.await_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+
+    async def test_long_arguments_are_attached_in_full_to_one_log_message(self):
+        value = '🎮' * 1100 + '@everyone'
+
+        async def verify_attachment(content, *, file, **kwargs):
+            self.assertEqual(file.filename, 'command-arguments.json')
+            self.assertEqual(json.load(file.fp), {'text': value})
+
+        self.channel.send.side_effect = verify_attachment
+        await self.invoke(self.party, 'test-arguments', options=[{'name': 'text', 'type': 3, 'value': value}])
+        self.assertEqual(self.posted_content(),
+                         '[2027-01-01 00:00:00 JST] 成功 | user\\_name（サーバー名） | /test-arguments | （引数は添付ファイル）')
+
+    async def test_attachment_denial_still_posts_one_line_with_an_argument_preview(self):
+        forbidden = discord.Forbidden(SimpleNamespace(status=403, reason='Forbidden'), '')
+        self.channel.send.side_effect = [forbidden, None]
+        value = '🎮' * 1100
+        await self.invoke(self.party, 'test-arguments', options=[{'name': 'text', 'type': 3, 'value': value}])
+        upload, posted = self.channel.send.await_args_list
+        self.assertIn('file', upload.kwargs)
+        self.assertNotIn('file', posted.kwargs)
+        content = posted.args[0]
+        self.assertIn('/test-arguments | {"text":"🎮', content)
+        self.assertTrue(content.endswith('…（引数の全文を添付できませんでした）'))
+        self.assertEqual(content.splitlines(), [content])
+        self.assertLessEqual(len(content.encode('utf-16-le')), 4000)
